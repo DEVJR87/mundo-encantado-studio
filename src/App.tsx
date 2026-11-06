@@ -1,0 +1,2448 @@
+import React, { useEffect, useState } from "react";
+import {
+  Sparkles,
+  Copy,
+  Check,
+  Download,
+  Loader2,
+  Wand2,
+  Youtube,
+  Image as ImageIcon,
+  LogOut,
+  Lock,
+  Trash2,
+  Settings,
+  Upload,
+  CheckCircle2,
+  RefreshCw,
+  Sliders,
+} from "lucide-react";
+import {
+  DEFAULT_POST_PRODUCTION,
+  INITIAL_YOUSTORY_PROJECTS,
+  MASCOTE_OFICIAL_PROMPT,
+  ModelNumber,
+  PIXAR_THUMBNAILS,
+  PostProductionConfig,
+  YouStoryProduction,
+} from "./data/initialProjects";
+import {
+  CreditSmartMode,
+  VideoPreviewPlayer,
+} from "./components/VideoPreviewPlayer";
+import { StudioLoginScreen } from "./components/StudioLoginScreen";
+import { StudioSettingsModal } from "./components/StudioSettingsModal";
+import { ModelConfigModal } from "./components/ModelConfigModal";
+import {
+  CustomModelConfig,
+  DEFAULT_MODELS_CONFIG,
+  loadCustomModelsConfig,
+  saveCustomModelsConfig,
+} from "./services/modelConfigStorage";
+import {
+  extractYouTubeVideoId,
+  fetchConnectedYouTubeChannel,
+  googleYouTubeSignIn,
+  initYouTubeAuth,
+  logoutYouTube,
+  updatePublishedVideoSeoOnYouTube,
+  uploadCustomThumbnailToYouTube,
+  YouTubeChannelInfo,
+} from "./services/youtubeAuth";
+import {
+  loadSavedProjectsFromDB,
+  saveProjectsToDB,
+} from "./services/projectStorage";
+import { isRealRenderedThumbnail } from "./services/mediaBlobUtils";
+import {
+  loadDiscordWebhookConfig,
+  saveDiscordWebhookConfig,
+} from "./services/discordWebhook";
+
+type ActiveBlockTab =
+  | "bloco2_roteiro"
+  | "bloco1_personagens"
+  | "bloco3_locucao"
+  | "bloco4_seo"
+  | "bloco5_thumbnail"
+  | "json_oficial";
+
+const VOICE_OPTIONS = [
+  { id: "Puck", label: "Puck — Infantil / Mascote Alegre (PT-BR)" },
+  { id: "Zephyr", label: "Zephyr — Infantil / Personagem Jovem (PT-BR)" },
+  { id: "Kore", label: "Kore — Narradora Acolhedora & Doce (PT-BR)" },
+  { id: "Charon", label: "Charon — Voz Serena & Paterna (PT-BR)" },
+  { id: "Fenrir", label: "Fenrir — Aventura & Heróis Bíblicos (PT-BR)" },
+];
+
+function buildStoryPlaceholderThumbnail(
+  tema: string,
+  proporcao: "16:9" | "9:16"
+): string {
+  const w = proporcao === "9:16" ? 720 : 1280;
+  const h = proporcao === "9:16" ? 1280 : 720;
+  const safeTitle = (tema || "Mundo Encantado")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">
+    <defs>
+      <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#0f172a"/>
+        <stop offset="50%" stop-color="#1e1b4b"/>
+        <stop offset="100%" stop-color="#020617"/>
+      </linearGradient>
+    </defs>
+    <rect width="100%" height="100%" fill="url(#bg)"/>
+    <circle cx="${w / 2}" cy="${h * 0.38}" r="${Math.min(w, h) * 0.22}" fill="#f59e0b" fill-opacity="0.15"/>
+    <text x="50%" y="32%" text-anchor="middle" fill="#fbbf24" font-family="sans-serif" font-weight="900" font-size="${
+      proporcao === "9:16" ? 46 : 54
+    }">MUNDO ENCANTADO</text>
+    <text x="50%" y="50%" text-anchor="middle" fill="#f8fafc" font-family="sans-serif" font-weight="700" font-size="${
+      proporcao === "9:16" ? 28 : 32
+    }">${safeTitle.slice(0, 42)}</text>
+    <text x="50%" y="56%" text-anchor="middle" fill="#cbd5e1" font-family="sans-serif" font-weight="600" font-size="${
+      proporcao === "9:16" ? 24 : 28
+    }">${safeTitle.slice(42, 85)}</text>
+    <text x="50%" y="72%" text-anchor="middle" fill="#34d399" font-family="monospace" font-weight="700" font-size="22">Renderizando Capa 3D Pixar Exclusiva...</text>
+  </svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
+export default function App() {
+  const [studioUnlocked, setStudioUnlocked] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("youstory_studio_unlocked") === "true";
+    } catch {
+      return false;
+    }
+  });
+
+  const [projects, setProjects] = useState<YouStoryProduction[]>(
+    INITIAL_YOUSTORY_PROJECTS
+  );
+  const [dbLoaded, setDbLoaded] = useState<boolean>(false);
+  const [selectedProjectId, setSelectedProjectId] = useState<string>(
+    INITIAL_YOUSTORY_PROJECTS[0].id
+  );
+  const [activeTab, setActiveTab] = useState<ActiveBlockTab>("bloco2_roteiro");
+  const [activeTakeIndex, setActiveTakeIndex] = useState<number>(0);
+  const [creditMode, setCreditMode] = useState<CreditSmartMode>(() => {
+    try {
+      const saved = localStorage.getItem("youstory_credit_mode");
+      if (
+        saved === "storyboard_3d" ||
+        saved === "smart_hybrid" ||
+        saved === "veo_full"
+      ) {
+        return saved;
+      }
+    } catch {}
+    return "storyboard_3d";
+  });
+  const [autoMultiVoice, setAutoMultiVoice] = useState<boolean>(true);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  // YouTube OAuth Connection State
+  const [youtubeToken, setYoutubeToken] = useState<string | null>(null);
+  const [channelInfo, setChannelInfo] = useState<YouTubeChannelInfo | null>(
+    null
+  );
+  const [isConnectingYouTube, setIsConnectingYouTube] =
+    useState<boolean>(false);
+
+  // Generator Inputs
+  const [selectedModelo, setSelectedModelo] = useState<ModelNumber>(5);
+  const [temaInput, setTemaInput] = useState<string>("");
+  const [modoVozModelo1, setModoVozModelo1] = useState<string>(
+    "Modo C (100% Diálogo)"
+  );
+  const [opcaoModelo5, setOpcaoModelo5] = useState<string>(
+    "Opção 2 (Em Primeira Pessoa / Lip-Sync)"
+  );
+  const [selectedVoice, setSelectedVoice] = useState<string>("Puck");
+
+  // Agent 1 Viral Idea Finder State
+  const [viralIdeas, setViralIdeas] = useState<
+    Array<{
+      tema: string;
+      gancho_curioso: string;
+      personagem_principal: string;
+      potencial_viral: string;
+    }>
+  >([]);
+  const [seenIdeaThemes, setSeenIdeaThemes] = useState<string[]>([]);
+  const [isLoadingIdeas, setIsLoadingIdeas] = useState<boolean>(false);
+
+  const [studioPassword, setStudioPassword] = useState<string>(() => {
+    try {
+      return localStorage.getItem("youstory_studio_password") || "Gabriel2015.";
+    } catch {
+      return "Gabriel2015.";
+    }
+  });
+  const [autoGenerateThumbnail, setAutoGenerateThumbnail] = useState<boolean>(
+    () => {
+      try {
+        return localStorage.getItem("youstory_auto_thumb") === "true";
+      } catch {
+        return false;
+      }
+    }
+  );
+  const [showSettingsModal, setShowSettingsModal] = useState<boolean>(false);
+  const [showModelConfigModal, setShowModelConfigModal] =
+    useState<boolean>(false);
+  const [modelsConfig, setModelsConfig] = useState<
+    Record<ModelNumber, CustomModelConfig>
+  >(() => loadCustomModelsConfig());
+  const [discordWebhookUrl, setDiscordWebhookUrl] = useState<string>(
+    () => loadDiscordWebhookConfig().webhookUrl
+  );
+  const [autoSendDiscord, setAutoSendDiscord] = useState<boolean>(
+    () => loadDiscordWebhookConfig().autoSendOnVideoReady
+  );
+
+  // Autonomous Pipeline State
+  const [isGenerating, setIsGenerating] = useState<boolean>(false);
+  const [activeAgentIndex, setActiveAgentIndex] = useState<number>(0);
+  const [generationError, setGenerationError] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [isRenderingThumb, setIsRenderingThumb] = useState<boolean>(false);
+  const [isBoostingSeo, setIsBoostingSeo] = useState<boolean>(false);
+  const [isUpdatingYoutubeSeo, setIsUpdatingYoutubeSeo] =
+    useState<boolean>(false);
+  const [seoYoutubeStatus, setSeoYoutubeStatus] = useState<string | null>(null);
+  const [isUploadingThumbOnly, setIsUploadingThumbOnly] =
+    useState<boolean>(false);
+  const [thumbUploadStatus, setThumbUploadStatus] = useState<string | null>(
+    null
+  );
+
+  // Load saved productions (including generated Veo MP4s, 3D scenes & WAVs) from IndexedDB on startup
+  useEffect(() => {
+    let mounted = true;
+    loadSavedProjectsFromDB().then((saved) => {
+      if (!mounted) return;
+      if (saved !== null) {
+        setProjects(saved);
+        setSelectedProjectId(saved[0]?.id || "");
+      }
+      setDbLoaded(true);
+    });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  // Automatically persist all projects & media to IndexedDB whenever modified
+  useEffect(() => {
+    if (!dbLoaded) return;
+    saveProjectsToDB(projects);
+  }, [projects, dbLoaded]);
+
+  useEffect(() => {
+    const unsubscribe = initYouTubeAuth(
+      async (_user, token) => {
+        setYoutubeToken(token);
+        setStudioUnlocked(true);
+        try {
+          localStorage.setItem("youstory_studio_unlocked", "true");
+        } catch {}
+        const ch = await fetchConnectedYouTubeChannel(token);
+        if (ch) setChannelInfo(ch);
+      },
+      () => {
+        setYoutubeToken(null);
+        setChannelInfo(null);
+      }
+    );
+    return () => unsubscribe();
+  }, []);
+
+  const handleUnlockStudio = () => {
+    setStudioUnlocked(true);
+    try {
+      localStorage.setItem("youstory_studio_unlocked", "true");
+    } catch {}
+  };
+
+  const handleLockStudio = () => {
+    setStudioUnlocked(false);
+    try {
+      localStorage.removeItem("youstory_studio_unlocked");
+    } catch {}
+  };
+
+  const handleConnectYouTube = async () => {
+    setIsConnectingYouTube(true);
+    setGenerationError(null);
+    try {
+      const res = await googleYouTubeSignIn();
+      if (res) {
+        setYoutubeToken(res.accessToken);
+        handleUnlockStudio();
+        const ch = await fetchConnectedYouTubeChannel(res.accessToken);
+        if (ch) setChannelInfo(ch);
+      }
+    } catch (err: any) {
+      setGenerationError(
+        err.message || "Não foi possível conectar ao canal do YouTube."
+      );
+    } finally {
+      setIsConnectingYouTube(false);
+    }
+  };
+
+  const handleDisconnectYouTube = async () => {
+    await logoutYouTube();
+    setYoutubeToken(null);
+    setChannelInfo(null);
+  };
+
+  const currentProject =
+    projects.find((p) => p.id === selectedProjectId) ||
+    projects[0] ||
+    INITIAL_YOUSTORY_PROJECTS[0];
+
+  const handleDeleteProject = (projectIdToDelete: string) => {
+    setProjects((prev) => {
+      const remaining = prev.filter((p) => p.id !== projectIdToDelete);
+      if (selectedProjectId === projectIdToDelete) {
+        setSelectedProjectId(remaining[0]?.id || "");
+        setActiveTakeIndex(0);
+      }
+      return remaining;
+    });
+    setConfirmDeleteId(null);
+  };
+
+  const handleClearTakeMedia = (takeIndex: number) => {
+    setProjects((prev) =>
+      prev.map((proj) => {
+        if (proj.id !== currentProject.id) return proj;
+        const updatedTakes = proj.takes.map((t, idx) =>
+          idx === takeIndex
+            ? {
+                ...t,
+                sceneImageUrl: undefined,
+                veoVideoUrl: undefined,
+                audioUrl: undefined,
+              }
+            : t
+        );
+        return {
+          ...proj,
+          takes: updatedTakes,
+          compiledVideoUrl: undefined,
+        };
+      })
+    );
+  };
+
+  const handleCopy = (text: string, key: string) => {
+    navigator.clipboard.writeText(text);
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey(null), 2000);
+  };
+
+  const handleUpdateTakeAudio = (takeIndex: number, audioUrl: string) => {
+    setProjects((prev) =>
+      prev.map((proj) => {
+        if (proj.id !== currentProject.id) return proj;
+        const updatedTakes = proj.takes.map((t, idx) =>
+          idx === takeIndex ? { ...t, audioUrl } : t
+        );
+        return { ...proj, takes: updatedTakes };
+      })
+    );
+  };
+
+  const handleUpdateTakeImage = (takeIndex: number, sceneImageUrl: string) => {
+    setProjects((prev) =>
+      prev.map((proj) => {
+        if (proj.id !== currentProject.id) return proj;
+        const updatedTakes = proj.takes.map((t, idx) =>
+          idx === takeIndex ? { ...t, sceneImageUrl } : t
+        );
+        return { ...proj, takes: updatedTakes };
+      })
+    );
+  };
+
+  const handleUpdateTakeVeoVideo = (takeIndex: number, veoVideoUrl: string) => {
+    setProjects((prev) =>
+      prev.map((proj) => {
+        if (proj.id !== currentProject.id) return proj;
+        const updatedTakes = proj.takes.map((t, idx) =>
+          idx === takeIndex ? { ...t, veoVideoUrl } : t
+        );
+        return { ...proj, takes: updatedTakes };
+      })
+    );
+  };
+
+  // Zero-credit local take speech & prompt editor (auto-syncs PT-BR speech inside prompt_veo_en for Veo 3.1 lip-sync)
+  const handleUpdateTakeText = (
+    takeIndex: number,
+    updates: { fala_ptbr?: string; prompt_veo_en?: string }
+  ) => {
+    setProjects((prev) =>
+      prev.map((proj) => {
+        if (proj.id !== currentProject.id) return proj;
+        const updatedTakes = proj.takes.map((t, idx) => {
+          if (idx !== takeIndex) return t;
+          const nextFala =
+            updates.fala_ptbr !== undefined ? updates.fala_ptbr : t.fala_ptbr;
+          let nextPrompt =
+            updates.prompt_veo_en !== undefined
+              ? updates.prompt_veo_en
+              : t.prompt_veo_en;
+
+          if (
+            updates.fala_ptbr !== undefined &&
+            updates.prompt_veo_en === undefined
+          ) {
+            const cleanSpeech = nextFala.replace(/"/g, "'");
+            const sayingRegex =
+              /(saying in Brazilian Portuguese(?:\s*\(PT-BR\))?\s*:\s*)(["“'])([\s\S]*?)(["”'])/i;
+            if (sayingRegex.test(nextPrompt)) {
+              nextPrompt = nextPrompt.replace(
+                sayingRegex,
+                `$1"${cleanSpeech}"`
+              );
+            } else if (t.fala_ptbr && nextPrompt.includes(t.fala_ptbr)) {
+              nextPrompt = nextPrompt.replace(t.fala_ptbr, cleanSpeech);
+            } else if (t.tipo_audio === "lip_sync") {
+              nextPrompt = `${nextPrompt.replace(
+                /[.\s]+$/,
+                ""
+              )}, saying in Brazilian Portuguese (PT-BR): "${cleanSpeech}"`;
+            }
+          }
+
+          const speechChanged = nextFala !== t.fala_ptbr;
+          return {
+            ...t,
+            fala_ptbr: nextFala,
+            prompt_veo_en: nextPrompt,
+            audioUrl: speechChanged ? undefined : t.audioUrl,
+          };
+        });
+        return { ...proj, takes: updatedTakes };
+      })
+    );
+  };
+
+  const handleUpdateCompiledVideo = (
+    compiledVideoUrl: string,
+    postProduction?: PostProductionConfig
+  ) => {
+    setProjects((prev) =>
+      prev.map((proj) =>
+        proj.id === currentProject.id
+          ? {
+              ...proj,
+              compiledVideoUrl,
+              postProduction: postProduction || proj.postProduction,
+              status_revisao: "Vídeo Editado · Pronto p/ Postar",
+            }
+          : proj
+      )
+    );
+  };
+
+  const handleApplyAiEditedProject = (
+    updatedTakes: any[],
+    postConfig: PostProductionConfig
+  ) => {
+    setProjects((prev) =>
+      prev.map((proj) => {
+        if (proj.id !== currentProject.id) return proj;
+        const mergedTakes = proj.takes.map((oldTake, idx) => {
+          const found =
+            updatedTakes?.find(
+              (u: any) => u.numero_take === oldTake.numero_take
+            ) || updatedTakes?.[idx];
+          if (!found) return oldTake;
+          const speechChanged = found.fala_ptbr !== oldTake.fala_ptbr;
+          return {
+            ...oldTake,
+            personagem_voz: found.personagem_voz || oldTake.personagem_voz,
+            tipo_audio: (found.tipo_audio as any) || oldTake.tipo_audio,
+            prompt_veo_en: found.prompt_veo_en || oldTake.prompt_veo_en,
+            fala_ptbr: found.fala_ptbr || oldTake.fala_ptbr,
+            audioUrl: speechChanged ? undefined : oldTake.audioUrl,
+          };
+        });
+        return {
+          ...proj,
+          takes: mergedTakes,
+          postProduction: postConfig,
+          status_revisao: "Vídeo Editado · Pronto p/ Postar",
+        };
+      })
+    );
+  };
+
+  const handleMarkPublished = (youtubeUrl: string) => {
+    setProjects((prev) =>
+      prev.map((proj) =>
+        proj.id === currentProject.id
+          ? {
+              ...proj,
+              status_revisao: "Publicado no YouTube",
+              youtubeUrl,
+            }
+          : proj
+      )
+    );
+  };
+
+  const handleRenderRealThumbnail = async (targetProj?: YouStoryProduction) => {
+    const projToRender = targetProj || currentProject;
+    if (!projToRender?.thumbnail?.prompt_en) return;
+    if (isRenderingThumb) return;
+    setIsRenderingThumb(true);
+    setGenerationError(null);
+    setThumbUploadStatus(null);
+    try {
+      const response = await fetch("/api/youstory/render-image", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          promptEn: projToRender.thumbnail.prompt_en,
+          aspectRatio:
+            projToRender.thumbnail.aspect_ratio || projToRender.proporcao,
+          isThumbnail: true,
+          coverTitlePtbr: projToRender.thumbnail.titulo_capa_ptbr,
+          tema: projToRender.tema,
+        }),
+      });
+      const result = await response.json();
+      if (!response.ok || !result.imageUrl) {
+        throw new Error(
+          result.error || "Não foi possível renderizar a Thumbnail 3D Pixar."
+        );
+      }
+      setProjects((prev) =>
+        prev.map((proj) =>
+          proj.id === projToRender.id
+            ? { ...proj, thumbnailUrl: result.imageUrl }
+            : proj
+        )
+      );
+      setThumbUploadStatus(
+        "Thumbnail 3D Pixar exclusiva gerada e salva com sucesso!"
+      );
+    } catch (err: any) {
+      const msg = err.message || "Erro ao gerar Thumbnail.";
+      setGenerationError(msg);
+      setThumbUploadStatus(`Erro: ${msg}`);
+    } finally {
+      setIsRenderingThumb(false);
+    }
+  };
+
+  // Auto-heal any project that still has the wrong static placeholder thumbnail (e.g. Davi e Golias on a non-Davi story)
+  useEffect(() => {
+    if (!dbLoaded || !currentProject) return;
+    const isDaviStory =
+      currentProject.tema.toLowerCase().includes("davi") ||
+      currentProject.tema.toLowerCase().includes("golias");
+    const hasWrongDaviThumb =
+      !isDaviStory &&
+      currentProject.thumbnailUrl === PIXAR_THUMBNAILS.daviGolias;
+
+    if (hasWrongDaviThumb) {
+      const cleanPlaceholder = buildStoryPlaceholderThumbnail(
+        currentProject.tema,
+        currentProject.proporcao
+      );
+      setProjects((prev) =>
+        prev.map((p) =>
+          p.id === currentProject.id
+            ? { ...p, thumbnailUrl: cleanPlaceholder }
+            : p
+        )
+      );
+    }
+  }, [currentProject.id, dbLoaded]);
+
+  // Agent 1: Search 6 Fresh Non-Repeating Viral Kids Biblical/Moral Topics in PT-BR tailored to the selected Model
+  const handleDiscoverViralIdeas = async () => {
+    setIsLoadingIdeas(true);
+    setGenerationError(null);
+    try {
+      const activeCfg = modelsConfig[selectedModelo];
+      const existingProjectTopics = projects.flatMap((p) => [
+        p.tema,
+        p.titulo_interno,
+        ...(p.personagens || [])
+          .map((c) => c.nome)
+          .filter((n) => !n.toLowerCase().includes("mascote")),
+      ]);
+      const excludeTopics = Array.from(
+        new Set([
+          ...existingProjectTopics,
+          ...seenIdeaThemes,
+          ...viralIdeas.map((i) => i.tema),
+          ...viralIdeas.map((i) => i.personagem_principal),
+        ])
+      ).slice(-45);
+
+      const response = await fetch("/api/youstory/ideas", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          modelo: selectedModelo,
+          categoria:
+            "Histórias Bíblicas, Milagres de Jesus e Curiosidades Infantis",
+          customModelConfig:
+            activeCfg?.isCustomized ||
+            activeCfg?.isCustomCreated ||
+            selectedModelo > 5
+              ? activeCfg
+              : undefined,
+          excludeTopics,
+        }),
+      });
+      const result = await response.json();
+      if (result.success && Array.isArray(result.ideas)) {
+        setViralIdeas(result.ideas);
+        const newThemes = result.ideas.flatMap((i: any) => [
+          i.tema,
+          i.personagem_principal,
+        ]);
+        setSeenIdeaThemes((prev) =>
+          Array.from(new Set([...prev, ...newThemes])).slice(-50)
+        );
+      }
+    } catch {
+      setGenerationError("Erro ao buscar sugestões virais. Tente novamente.");
+    } finally {
+      setIsLoadingIdeas(false);
+    }
+  };
+
+  // 1-Click Autonomous Pipeline
+  const handleGenerateProduction = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanTema = temaInput.trim();
+    if (!cleanTema) {
+      setGenerationError(
+        "Por favor, digite o Tema da História no campo acima ou clique em 'Sugerir Ideias Virais (Agente 1)' para escolher uma ideia antes de criar o roteiro."
+      );
+      return;
+    }
+
+    setIsGenerating(true);
+    setGenerationError(null);
+    setActiveAgentIndex(1);
+
+    const stepInterval = setInterval(() => {
+      setActiveAgentIndex((prev) => (prev < 7 ? prev + 1 : prev));
+    }, 1400);
+
+    try {
+      const activeCfg = modelsConfig[selectedModelo];
+      const response = await fetch("/api/youstory/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tema: cleanTema,
+          modelo: selectedModelo,
+          modoVoz: modoVozModelo1,
+          opcaoModelo5,
+          customModelConfig:
+            activeCfg?.isCustomized ||
+            activeCfg?.isCustomCreated ||
+            selectedModelo > 5
+              ? activeCfg
+              : undefined,
+        }),
+      });
+
+      const result = await response.json();
+      if (!response.ok || !result.success) {
+        throw new Error(
+          result.error ||
+            "Alta demanda temporária na API. A retentativa automática está ativa, clique novamente."
+        );
+      }
+
+      const d = result.data;
+      const targetProporcao: "16:9" | "9:16" =
+        d.proporcao === "9:16" ? "9:16" : "16:9";
+
+      // Generate the real 3D Pixar Thumbnail FIRST so the new project NEVER uses another video's cover!
+      let initialThumbUrl = buildStoryPlaceholderThumbnail(
+        cleanTema,
+        targetProporcao
+      );
+      if (autoGenerateThumbnail && d.thumbnail?.prompt_en) {
+        try {
+          setActiveAgentIndex(6);
+          const thumbResp = await fetch("/api/youstory/render-image", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              promptEn: d.thumbnail.prompt_en,
+              aspectRatio: d.thumbnail.aspect_ratio || targetProporcao,
+              isThumbnail: true,
+              coverTitlePtbr: d.thumbnail.titulo_capa_ptbr,
+              tema: cleanTema,
+            }),
+          });
+          const thumbJson = await thumbResp.json();
+          if (thumbResp.ok && thumbJson?.imageUrl) {
+            initialThumbUrl = thumbJson.imageUrl;
+          }
+        } catch {}
+      }
+
+      const newProd: YouStoryProduction = {
+        id: `youstory-${Date.now()}`,
+        tema: cleanTema,
+        titulo_interno: d.seo?.titulos?.[0] || cleanTema,
+        modelo: (d.modelo as ModelNumber) || selectedModelo,
+        proporcao: targetProporcao,
+        modo_voz_escolhido:
+          selectedModelo === 5 ? opcaoModelo5 : modoVozModelo1,
+        createdAt: "Agora · Em Revisão",
+        status_revisao: "Aguardando Revisão",
+        postProduction: DEFAULT_POST_PRODUCTION,
+        thumbnailUrl: initialThumbUrl,
+        personagens: d.personagens || [],
+        takes: d.takes || [],
+        seo: d.seo || {
+          titulos: [cleanTema],
+          descricao: "",
+          tags: [],
+          hashtags: [],
+        },
+        thumbnail: d.thumbnail || {
+          aspect_ratio: targetProporcao,
+          prompt_en: "",
+          ideia_visual_ptbr: "",
+        },
+      };
+
+      setProjects((prev) => [newProd, ...prev]);
+      setSelectedProjectId(newProd.id);
+      setActiveTakeIndex(0);
+      setTemaInput("");
+      setActiveTab("bloco2_roteiro");
+    } catch (err: any) {
+      setGenerationError(
+        err.message ||
+          "Erro ao gerar pacote. Tente novamente (sistema anti-503 ativo)."
+      );
+    } finally {
+      clearInterval(stepInterval);
+      setIsGenerating(false);
+      setActiveAgentIndex(0);
+    }
+  };
+
+  const handleBoostProjectSeo = async () => {
+    if (isBoostingSeo) return;
+    setIsBoostingSeo(true);
+    setGenerationError(null);
+    try {
+      const response = await fetch("/api/youstory/regenerate-seo", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tema: currentProject.tema,
+          proporcao: currentProject.proporcao,
+          takes: currentProject.takes,
+        }),
+      });
+      const result = await response.json();
+      if (!response.ok || !result.success || !result.seo) {
+        throw new Error(result.error || "Não foi possível turbinar o SEO.");
+      }
+      setProjects((prev) =>
+        prev.map((proj) =>
+          proj.id === currentProject.id
+            ? {
+                ...proj,
+                seo: result.seo,
+                titulo_interno: result.seo.titulos?.[0] || proj.titulo_interno,
+              }
+            : proj
+        )
+      );
+    } catch (err: any) {
+      setGenerationError(err.message || "Falha ao turbinar SEO.");
+    } finally {
+      setIsBoostingSeo(false);
+    }
+  };
+
+  const handleUploadThumbnailToPublishedVideo = async () => {
+    if (isUploadingThumbOnly) return;
+    setThumbUploadStatus(null);
+    setIsUploadingThumbOnly(true);
+    try {
+      let token = youtubeToken;
+      if (!token) {
+        const res = await googleYouTubeSignIn();
+        if (res) {
+          token = res.accessToken;
+          setYoutubeToken(token);
+        }
+      }
+      if (!token) {
+        throw new Error("Conecte sua conta do YouTube primeiro.");
+      }
+
+      let thumbUrlToUse = currentProject.thumbnailUrl;
+      if (
+        !isRealRenderedThumbnail(thumbUrlToUse) &&
+        currentProject.thumbnail?.prompt_en
+      ) {
+        const renderResp = await fetch("/api/youstory/render-image", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            promptEn: currentProject.thumbnail.prompt_en,
+            aspectRatio:
+              currentProject.thumbnail.aspect_ratio || currentProject.proporcao,
+            isThumbnail: true,
+          }),
+        });
+        const renderJson = await renderResp.json();
+        if (renderResp.ok && renderJson.imageUrl) {
+          thumbUrlToUse = renderJson.imageUrl;
+          setProjects((prev) =>
+            prev.map((proj) =>
+              proj.id === currentProject.id
+                ? { ...proj, thumbnailUrl: renderJson.imageUrl }
+                : proj
+            )
+          );
+        }
+      }
+
+      const vidId = extractYouTubeVideoId(currentProject.youtubeUrl || "");
+      if (!vidId) {
+        throw new Error(
+          "Publique o vídeo no YouTube primeiro para vincular a capa ao ID do vídeo."
+        );
+      }
+
+      const upRes = await uploadCustomThumbnailToYouTube(
+        token,
+        vidId,
+        thumbUrlToUse
+      );
+      if (!upRes.uploaded) {
+        throw new Error(
+          upRes.reason || "O YouTube recusou o envio da capa neste momento."
+        );
+      }
+      setThumbUploadStatus(
+        "Thumbnail 3D enviada e aplicada com sucesso ao seu vídeo no YouTube!"
+      );
+    } catch (err: any) {
+      setThumbUploadStatus(`Erro: ${err.message}`);
+    } finally {
+      setIsUploadingThumbOnly(false);
+    }
+  };
+
+  const handleUpdateSeoOnPublishedVideo = async () => {
+    if (isUpdatingYoutubeSeo) return;
+    setSeoYoutubeStatus(null);
+    setIsUpdatingYoutubeSeo(true);
+    try {
+      let token = youtubeToken;
+      if (!token) {
+        const res = await googleYouTubeSignIn();
+        if (res) {
+          token = res.accessToken;
+          setYoutubeToken(token);
+        }
+      }
+      if (!token) {
+        throw new Error("Conecte sua conta do YouTube primeiro.");
+      }
+
+      const vidId = extractYouTubeVideoId(currentProject.youtubeUrl || "");
+      if (!vidId) {
+        throw new Error(
+          "Publique o vídeo no YouTube primeiro para atualizar o SEO."
+        );
+      }
+
+      const titleToUse =
+        currentProject.seo.titulos?.[0] ||
+        currentProject.titulo_interno ||
+        currentProject.tema;
+      const updateRes = await updatePublishedVideoSeoOnYouTube({
+        accessToken: token,
+        videoId: vidId,
+        title: titleToUse,
+        description: currentProject.seo.descricao,
+        tags: currentProject.seo.tags || [],
+        hashtags: currentProject.seo.hashtags || [],
+      });
+
+      if (!updateRes.updated) {
+        throw new Error(
+          updateRes.reason || "Não foi possível atualizar o SEO no YouTube."
+        );
+      }
+
+      setSeoYoutubeStatus(
+        "Título, Descrição, Capítulos e 15 Tags atualizados ao vivo no seu vídeo do YouTube!"
+      );
+    } catch (err: any) {
+      setSeoYoutubeStatus(`Erro: ${err.message}`);
+    } finally {
+      setIsUpdatingYoutubeSeo(false);
+    }
+  };
+
+  const handleSaveNewStudioPassword = (newPassword: string) => {
+    setStudioPassword(newPassword);
+    try {
+      localStorage.setItem("youstory_studio_password", newPassword);
+    } catch {}
+  };
+
+  const officialJsonPayload = {
+    modelo: currentProject.modelo,
+    proporcao: currentProject.proporcao,
+    personagens: currentProject.personagens.map((p) => ({
+      nome: p.nome,
+      prompt_fisico_en: p.prompt_fisico_en,
+      perfil_voz_ptbr: p.perfil_voz_ptbr,
+    })),
+    takes: currentProject.takes.map((t) => ({
+      numero_take: t.numero_take,
+      duracao_segundos: 8,
+      tipo_audio: t.tipo_audio,
+      prompt_veo_en: t.prompt_veo_en,
+      fala_ptbr: t.fala_ptbr,
+    })),
+    seo: {
+      titulos: currentProject.seo.titulos,
+      descricao: currentProject.seo.descricao,
+      tags: currentProject.seo.tags,
+      hashtags: currentProject.seo.hashtags,
+    },
+    thumbnail: {
+      aspect_ratio: currentProject.thumbnail.aspect_ratio,
+      titulo_capa_ptbr: currentProject.thumbnail.titulo_capa_ptbr,
+      prompt_en: currentProject.thumbnail.prompt_en,
+      ideia_visual_ptbr: currentProject.thumbnail.ideia_visual_ptbr,
+    },
+  };
+
+  const handleDownloadOfficialJson = () => {
+    const blob = new Blob([JSON.stringify(officialJsonPayload, null, 2)], {
+      type: "application/json",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `mundo-encantado-modelo-${currentProject.modelo}-${currentProject.id}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  // Show Dedicated Studio Login Screen if not unlocked yet
+  if (!studioUnlocked) {
+    return (
+      <StudioLoginScreen
+        expectedPassword={studioPassword}
+        onUnlockStudio={handleUnlockStudio}
+        onLoginWithGoogleYouTube={handleConnectYouTube}
+        isConnectingGoogle={isConnectingYouTube}
+        errorMsg={generationError}
+      />
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-transparent text-slate-100 flex flex-col selection:bg-amber-400/30 selection:text-amber-200">
+      {/* Top Bar Contract: 3 Zones separated by gap-8 */}
+      <header className="flex items-center justify-between gap-8 px-6 py-3.5 border-b border-white/[0.07] bg-slate-950/85 backdrop-blur-xl sticky top-0 z-30 shadow-[0_4px_24px_rgba(0,0,0,0.4)]">
+        <a
+          href="#top"
+          onClick={(e) => {
+            e.preventDefault();
+            setActiveTab("bloco2_roteiro");
+          }}
+          className="text-lg font-extrabold tracking-tight bg-gradient-to-r from-amber-300 via-amber-400 to-yellow-200 bg-clip-text text-transparent whitespace-nowrap shrink-0 font-display transition-opacity duration-150 hover:opacity-90"
+        >
+          Mundo Encantado · YouStoryAI
+        </a>
+
+        <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-400">
+          <button
+            onClick={() => setActiveTab("bloco2_roteiro")}
+            className={`hover:text-slate-100 transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === "bloco2_roteiro"
+                ? "text-white font-semibold underline underline-offset-8 decoration-amber-400 decoration-2"
+                : ""
+            }`}
+          >
+            1. Vídeo & Estúdio
+          </button>
+          <button
+            onClick={() => setActiveTab("bloco1_personagens")}
+            className={`hover:text-slate-100 transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === "bloco1_personagens"
+                ? "text-white font-semibold underline underline-offset-8 decoration-amber-400 decoration-2"
+                : ""
+            }`}
+          >
+            2. Personagens 3D
+          </button>
+          <button
+            onClick={() => setActiveTab("bloco3_locucao")}
+            className={`hover:text-slate-100 transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === "bloco3_locucao"
+                ? "text-white font-semibold underline underline-offset-8 decoration-amber-400 decoration-2"
+                : ""
+            }`}
+          >
+            3. Locuções PT-BR
+          </button>
+          <button
+            onClick={() => setActiveTab("bloco4_seo")}
+            className={`hover:text-slate-100 transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === "bloco4_seo"
+                ? "text-white font-semibold underline underline-offset-8 decoration-amber-400 decoration-2"
+                : ""
+            }`}
+          >
+            4. SEO YouTube
+          </button>
+          <button
+            onClick={() => setActiveTab("bloco5_thumbnail")}
+            className={`hover:text-slate-100 transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === "bloco5_thumbnail"
+                ? "text-white font-semibold underline underline-offset-8 decoration-amber-400 decoration-2"
+                : ""
+            }`}
+          >
+            5. Capa (Thumbnail)
+          </button>
+        </nav>
+
+        <div className="flex items-center gap-2.5 shrink-0">
+          {youtubeToken ? (
+            <button
+              onClick={handleDisconnectYouTube}
+              className="px-3.5 py-2 text-xs font-semibold text-emerald-300 bg-emerald-950/60 border border-emerald-500/40 hover:bg-emerald-900/50 rounded-xl transition-all duration-150 active:scale-[0.98] whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {channelInfo ? `Canal: ${channelInfo.title}` : "YouTube Conectado"}
+            </button>
+          ) : (
+            <button
+              onClick={handleConnectYouTube}
+              disabled={isConnectingYouTube}
+              className="px-3.5 py-2 text-xs font-bold text-slate-950 bg-gradient-to-r from-amber-400 to-amber-300 hover:from-amber-300 hover:to-yellow-200 rounded-xl shadow-[0_4px_14px_rgba(251,191,36,0.25)] transition-all duration-150 active:scale-[0.98] whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {isConnectingYouTube ? "Conectando..." : "Conectar YouTube"}
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setShowSettingsModal(true)}
+            title="Definições & Senha do Estúdio"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-300 hover:text-white bg-slate-900/90 hover:bg-slate-800 border border-white/[0.08] rounded-xl transition-all duration-150 active:scale-[0.98] cursor-pointer"
+          >
+            <Settings className="w-4 h-4 text-amber-400" />
+            <span className="hidden sm:inline">Definições</span>
+          </button>
+
+          <button
+            onClick={handleLockStudio}
+            title="Sair / Bloquear Estúdio"
+            className="p-2 text-xs text-slate-400 hover:text-slate-100 bg-slate-900/90 hover:bg-slate-800 border border-white/[0.08] rounded-xl transition-all duration-150 active:scale-[0.98] cursor-pointer"
+          >
+            <Lock className="w-4 h-4" />
+          </button>
+        </div>
+      </header>
+
+      {/* Main 1440px Workspace */}
+      <div className="flex-1 max-w-[1440px] w-full mx-auto grid grid-cols-1 lg:grid-cols-12">
+        {/* Left Sidebar: YouTube Channel Card + Review Queue + Voice */}
+        <aside className="lg:col-span-3 border-b lg:border-b-0 lg:border-r border-white/[0.07] p-5 flex flex-col justify-between gap-6 bg-slate-950/50 backdrop-blur-md">
+          <div className="space-y-6">
+            <div className="p-4 bg-slate-900/75 border border-white/[0.08] rounded-2xl space-y-3 shadow-lg shadow-black/25">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-slate-100 flex items-center gap-1.5">
+                  <Youtube className="w-4 h-4 text-rose-500" />
+                  <span>Canal YouTube</span>
+                </span>
+                <span className="font-mono text-[11px] text-emerald-400">
+                  {youtubeToken ? "Conectado" : "Desconectado"}
+                </span>
+              </div>
+
+              {youtubeToken ? (
+                <div className="space-y-2 text-xs">
+                  <p className="text-slate-100 font-semibold">
+                    {channelInfo?.title || "Conta Google Autorizada"}
+                  </p>
+                  {channelInfo && (
+                    <p className="text-[11px] text-slate-400 font-mono tabular-nums">
+                      {channelInfo.subscriberCount} inscritos ·{" "}
+                      {channelInfo.videoCount} vídeos
+                    </p>
+                  )}
+                  <button
+                    onClick={handleDisconnectYouTube}
+                    className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-rose-400 transition-colors duration-150 cursor-pointer"
+                  >
+                    <LogOut className="w-3 h-3" />
+                    <span>Trocar conta do YouTube</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  <p className="text-xs text-slate-400 leading-relaxed">
+                    Conecte a conta do seu canal (ex: startsrole@gmail.com) para publicar com 1 clique.
+                  </p>
+                  <button
+                    onClick={handleConnectYouTube}
+                    disabled={isConnectingYouTube}
+                    className="w-full flex items-center justify-center gap-2 px-3.5 py-2.5 bg-white hover:bg-slate-100 text-slate-950 font-bold text-xs rounded-xl shadow-md transition-all duration-150 active:scale-[0.98] cursor-pointer"
+                  >
+                    <span>Conectar Conta do YouTube</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-2">
+                  Voz Padrão de Locução PT-BR
+                </label>
+                <select
+                  value={selectedVoice}
+                  onChange={(e) => setSelectedVoice(e.target.value)}
+                  className="w-full px-3 py-2.5 text-xs bg-slate-900/90 border border-white/[0.08] rounded-xl text-slate-100 focus:outline-none focus:border-amber-400/80 focus:ring-2 focus:ring-amber-400/20 transition-all duration-150"
+                >
+                  {VOICE_OPTIONS.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setAutoMultiVoice((v) => !v)}
+                className={`w-full text-left p-3 rounded-xl border text-xs transition-all duration-150 cursor-pointer ${
+                  autoMultiVoice
+                    ? "bg-emerald-500/10 border-emerald-500/40 text-emerald-300 shadow-[0_0_20px_-6px_rgba(16,185,129,0.2)]"
+                    : "bg-slate-900/60 border-white/[0.07] text-slate-400 hover:border-white/[0.14]"
+                }`}
+              >
+                <div className="flex items-center justify-between font-semibold">
+                  <span>Multi-Voz por Personagem</span>
+                  <span className="font-mono text-[10px] uppercase">
+                    {autoMultiVoice ? "Ativado" : "Desativado"}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-400 mt-1 leading-snug">
+                  Mascote usa voz infantil (Puck), Jesus/Narrador usa voz serena (Charon/Kore) automaticamente.
+                </p>
+              </button>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-3">
+                <h2 className="text-xs font-semibold text-slate-200 tracking-wide">
+                  Meus Vídeos ({projects.length})
+                </h2>
+                <span className="text-xs font-mono text-amber-400 tabular-nums">
+                  100% PT-BR
+                </span>
+              </div>
+
+              <div className="space-y-2.5">
+                {projects.length === 0 && (
+                  <div className="p-4 rounded-2xl bg-slate-900/40 border border-white/[0.07] text-center space-y-1">
+                    <p className="text-xs font-semibold text-slate-300">
+                      Lista Limpa (0 Vídeos)
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      Crie uma nova história no Passo 1 ao lado para começar.
+                    </p>
+                  </div>
+                )}
+                {projects.map((proj) => {
+                  const isSelected = proj.id === currentProject.id;
+                  const isConfirming = confirmDeleteId === proj.id;
+                  return (
+                    <div
+                      key={proj.id}
+                      className={`w-full p-3.5 rounded-xl border transition-all duration-150 ${
+                        isSelected
+                          ? "bg-gradient-to-r from-amber-500/15 via-slate-900/95 to-slate-900/90 border-amber-400/75 shadow-[0_6px_24px_-6px_rgba(251,191,36,0.22)]"
+                          : "bg-slate-900/45 border-white/[0.07] hover:border-white/[0.15] hover:bg-slate-900/80"
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedProjectId(proj.id);
+                            setActiveTakeIndex(0);
+                          }}
+                          className="flex-1 text-left cursor-pointer"
+                        >
+                          <div className="flex items-center gap-1.5 text-[11px] text-slate-400 mb-1 font-mono tabular-nums">
+                            <span className="text-amber-400 font-semibold">
+                              Modelo {proj.modelo}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span>{proj.proporcao}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>{proj.takes.length * 8}s</span>
+                          </div>
+                          <p className="text-xs font-semibold text-slate-100 line-clamp-2 leading-snug">
+                            {proj.tema}
+                          </p>
+                          <p className="text-[11px] text-emerald-400 mt-1.5 font-mono truncate">
+                            {proj.status_revisao}
+                          </p>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setConfirmDeleteId(
+                              isConfirming ? null : proj.id
+                            );
+                          }}
+                          title="Eliminar este vídeo"
+                          className="p-1.5 text-slate-500 hover:text-rose-400 hover:bg-rose-950/40 rounded-lg transition-colors duration-150 cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      {isConfirming && (
+                        <div className="mt-2.5 pt-2.5 border-t border-white/[0.08] flex items-center justify-between gap-2 text-[11px]">
+                          <span className="text-rose-300 font-medium">
+                            Eliminar este vídeo?
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="px-2 py-1 bg-slate-800 text-slate-300 rounded-md hover:bg-slate-700 cursor-pointer"
+                            >
+                              Não
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteProject(proj.id)}
+                              className="px-2 py-1 bg-rose-600 text-white font-semibold rounded-md hover:bg-rose-500 cursor-pointer"
+                            >
+                              Sim, Eliminar
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          <div className="pt-4 border-t border-white/[0.07] space-y-2 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-slate-200">
+                Mascote Oficial Fixo
+              </span>
+              <button
+                onClick={() =>
+                  handleCopy(MASCOTE_OFICIAL_PROMPT, "mascote-prompt")
+                }
+                className="text-amber-400 hover:text-amber-300 font-medium cursor-pointer"
+              >
+                {copiedKey === "mascote-prompt" ? "Copiado!" : "Copiar Prompt"}
+              </button>
+            </div>
+            <p className="text-[11px] font-mono text-slate-400 line-clamp-2">
+              {MASCOTE_OFICIAL_PROMPT}
+            </p>
+          </div>
+        </aside>
+
+        {/* Right Main Content Area */}
+        <main className="lg:col-span-9 p-6 lg:p-8 space-y-8">
+          {/* PASSO 1: CRIAR NOVA HISTÓRIA EM 1 CLIQUE */}
+          <section className="bg-slate-900/80 backdrop-blur-md border border-white/[0.08] rounded-2xl p-6 lg:p-7 space-y-5 shadow-[0_20px_50px_rgba(0,0,0,0.45)]">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div>
+                <span className="text-[11px] font-mono font-bold tracking-wider text-amber-400 uppercase">
+                  Passo 1 · Criar Nova Produção
+                </span>
+                <h1 className="text-xl lg:text-2xl font-bold text-white tracking-tight font-display mt-0.5">
+                  Gerador Autônomo 1-Clique · Mundo Encantado
+                </h1>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleDiscoverViralIdeas}
+                disabled={isLoadingIdeas}
+                className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-amber-300 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-400/35 hover:border-amber-400/60 rounded-xl shadow-[0_0_20px_-6px_rgba(251,191,36,0.25)] transition-all duration-150 active:scale-[0.98] whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {isLoadingIdeas ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Wand2 className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {isLoadingIdeas
+                    ? "Consultando Gemini Flash (6 Temas em Alta)..."
+                    : viralIdeas.length > 0
+                    ? "Sortear +6 Ideias Virais Inéditas (Agente 1)"
+                    : "Sugerir 6 Ideias Virais em Alta (Agente 1)"}
+                </span>
+              </button>
+            </div>
+
+            {viralIdeas.length > 0 && (
+              <div className="p-4 bg-slate-950/90 border border-white/[0.08] rounded-2xl space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs px-1">
+                  <span className="font-semibold text-emerald-400">
+                    🔥 {viralIdeas.length} Temas Inéditos em Alta no YouTube (Zero Repetição dos Vídeos Já Criados):
+                  </span>
+                  <span className="text-[11px] text-slate-400">
+                    Clique em qualquer cartão para preencher o tema automaticamente
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {viralIdeas.map((idea, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => setTemaInput(idea.tema)}
+                      className="text-left p-3.5 rounded-xl bg-slate-900/90 hover:bg-slate-800/90 border border-white/[0.07] hover:border-amber-400/60 transition-all duration-150 hover:-translate-y-0.5 active:scale-[0.99] cursor-pointer flex flex-col justify-between shadow-md"
+                    >
+                      <div>
+                        <div className="flex items-center justify-between text-[11px] text-amber-400 font-mono tabular-nums mb-1">
+                          <span>
+                            Ideia 0{idx + 1} · {idea.personagem_principal}
+                          </span>
+                          <span>Usar tema →</span>
+                        </div>
+                        <p className="text-xs font-bold text-slate-100 leading-snug">
+                          {idea.tema}
+                        </p>
+                        <p className="text-[11px] text-slate-400 mt-1.5 leading-relaxed">
+                          Gancho: “{idea.gancho_curioso}”
+                        </p>
+                      </div>
+                      {idea.potencial_viral && (
+                        <p className="text-[10px] text-emerald-400/90 mt-2.5 pt-2 border-t border-white/[0.06]">
+                          📈 {idea.potencial_viral}
+                        </p>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Official + Custom Gem Models Selector Grid */}
+            <div>
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                <label className="block text-xs font-medium text-slate-300">
+                  Escolha o Formato do Vídeo (Modelos & Gems Editáveis):
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setShowModelConfigModal(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-medium text-amber-300 hover:text-amber-200 bg-slate-950/90 hover:bg-slate-800 border border-white/[0.08] rounded-xl transition-all duration-150 active:scale-[0.98] cursor-pointer"
+                >
+                  <Sliders className="w-3 h-3 text-amber-400" />
+                  <span>
+                    Editar Competência (Gem), Takes & Criar Novos Modelos (Modelo{" "}
+                    {selectedModelo}:{" "}
+                    {(modelsConfig[selectedModelo]?.takesCount || 5) * 8}s)
+                  </span>
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+                {Object.values(modelsConfig)
+                  .sort((a, b) => a.id - b.id)
+                  .map((cfg) => {
+                    const isActive = selectedModelo === cfg.id;
+                    const displayTitle =
+                      cfg.nome.split("·")[1]?.trim() || cfg.nome;
+                    return (
+                      <button
+                        key={cfg.id}
+                        type="button"
+                        onClick={() => setSelectedModelo(cfg.id)}
+                        className={`text-left p-3.5 rounded-xl border transition-all duration-150 cursor-pointer flex flex-col justify-between ${
+                          isActive
+                            ? "bg-gradient-to-b from-amber-400/15 to-amber-500/5 border-amber-400 text-white shadow-[0_0_24px_-4px_rgba(251,191,36,0.22)]"
+                            : "bg-slate-950/85 border-white/[0.07] text-slate-400 hover:border-white/[0.16] hover:bg-slate-900/80 hover:-translate-y-0.5"
+                        }`}
+                      >
+                        <div>
+                          <div className="flex items-center justify-between text-xs font-mono tabular-nums mb-1.5">
+                            <span
+                              className={
+                                isActive
+                                  ? "text-amber-400 font-bold"
+                                  : "text-slate-300"
+                              }
+                            >
+                              MODELO {cfg.id}
+                            </span>
+                            <span className="text-[11px]">{cfg.proporcao}</span>
+                          </div>
+                          <p className="text-xs font-semibold text-slate-100 leading-snug">
+                            {displayTitle}
+                          </p>
+                        </div>
+                        <p className="text-[11px] text-slate-400 mt-2.5 font-mono tabular-nums flex items-center justify-between">
+                          <span>
+                            {cfg.takesCount} Takes ({cfg.takesCount * 8}s)
+                          </span>
+                          {cfg.isCustomCreated ? (
+                            <span className="text-[10px] text-emerald-400">
+                              Novo Gem
+                            </span>
+                          ) : cfg.isCustomized ? (
+                            <span className="text-[10px] text-amber-400">
+                              Gem Editado
+                            </span>
+                          ) : null}
+                        </p>
+                      </button>
+                    );
+                  })}
+              </div>
+            </div>
+
+            <form onSubmit={handleGenerateProduction} className="space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
+                <div className="md:col-span-7">
+                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                    Tema da História (em PT-BR):
+                  </label>
+                  <input
+                    type="text"
+                    value={temaInput}
+                    onChange={(e) => setTemaInput(e.target.value)}
+                    placeholder="Ex: Jesus andou nas águas / A Arca de Noé / Daniel na Cova dos Leões..."
+                    className="w-full px-3.5 py-2.5 text-sm bg-slate-950/90 border border-white/[0.09] rounded-xl text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-400/80 focus:ring-2 focus:ring-amber-400/20 transition-all duration-150"
+                  />
+                </div>
+
+                <div className="md:col-span-5">
+                  {selectedModelo === 5 ? (
+                    <>
+                      <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                        Estilo de Fala (Modelo 5):
+                      </label>
+                      <select
+                        value={opcaoModelo5}
+                        onChange={(e) => setOpcaoModelo5(e.target.value)}
+                        className="w-full px-3.5 py-2.5 text-sm bg-slate-950/90 border border-white/[0.09] rounded-xl text-slate-100 focus:outline-none focus:border-amber-400/80 focus:ring-2 focus:ring-amber-400/20 transition-all duration-150"
+                      >
+                        <option value="Opção 2 (Em Primeira Pessoa / Lip-Sync)">
+                          Opção 2 — Personagem Falando (Lip-Sync)
+                        </option>
+                        <option value="Opção 1 (Em Narração / Voice-over)">
+                          Opção 1 — Narração em Off (Voice-Over)
+                        </option>
+                      </select>
+                    </>
+                  ) : (
+                    <>
+                      <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                        Estilo de Fala:
+                      </label>
+                      <select
+                        value={modoVozModelo1}
+                        onChange={(e) => setModoVozModelo1(e.target.value)}
+                        className="w-full px-3.5 py-2.5 text-sm bg-slate-950/90 border border-white/[0.09] rounded-xl text-slate-100 focus:outline-none focus:border-amber-400/80 focus:ring-2 focus:ring-amber-400/20 transition-all duration-150"
+                      >
+                        <option value="Modo C (100% Diálogo)">
+                          Modo C — 100% Diálogo (Personagens Falam)
+                        </option>
+                        <option value="Modo B (Misto)">
+                          Modo B — Misto (Narração + Diálogo)
+                        </option>
+                        <option value="Modo A (Narrador / Voice-over)">
+                          Modo A — Narrador (Voice-Over)
+                        </option>
+                      </select>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-4 pt-1">
+                <p className="text-xs text-slate-400">
+                  Controlo Total: Cria primeiro apenas o <strong className="text-slate-200">Roteiro, Falas PT-BR e SEO</strong>. A renderização (Storyboard 3D ou Veo) só inicia após a sua confirmação no Passo 2.
+                </p>
+
+                <button
+                  type="submit"
+                  disabled={isGenerating}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-bold text-slate-950 bg-gradient-to-r from-amber-400 to-amber-300 hover:from-amber-300 hover:to-yellow-200 rounded-xl shadow-[0_6px_20px_rgba(251,191,36,0.25)] transition-all duration-150 active:scale-[0.98] whitespace-nowrap shrink-0 disabled:opacity-50 cursor-pointer"
+                >
+                  {isGenerating ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>
+                        Gerando Roteiro & Takes (Etapa {activeAgentIndex}/7)...
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-4 h-4" />
+                      <span>
+                        Criar Roteiro & História (Modelo {selectedModelo})
+                      </span>
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {generationError && (
+                <div className="p-3.5 bg-rose-950/60 border border-rose-500/40 rounded-xl text-xs text-rose-200">
+                  {generationError}
+                </div>
+              )}
+            </form>
+          </section>
+
+          {projects.length === 0 ? (
+            <div className="bg-slate-900/80 border border-white/[0.08] rounded-2xl p-10 text-center space-y-3 shadow-xl">
+              <Sparkles className="w-8 h-8 text-amber-400 mx-auto" />
+              <h2 className="text-base font-bold text-slate-100 font-display">
+                Nenhum Vídeo em Revisão no Momento
+              </h2>
+              <p className="text-xs text-slate-400 max-w-md mx-auto leading-relaxed">
+                Todos os vídeos anteriores foram eliminados. Digite um tema ou clique em &ldquo;Sugerir Ideias Virais (Agente 1)&rdquo; acima no Passo 1 para criar um novo vídeo!
+              </p>
+            </div>
+          ) : (
+            <>
+              {/* ACTIVE PRODUCTION HEADER & CLEAN TAB SWITCHER */}
+              <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.08] pb-4">
+                <div>
+                  <div className="flex items-center gap-2 text-xs text-slate-400 font-mono tabular-nums mb-1">
+                    <span className="text-amber-400 font-semibold">
+                      MODELO {currentProject.modelo}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>Proporção {currentProject.proporcao}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      {currentProject.takes.length} Takes ({currentProject.takes.length * 8}s)
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-emerald-400">
+                      {currentProject.status_revisao}
+                    </span>
+                  </div>
+                  <h2 className="text-lg lg:text-xl font-bold text-white tracking-tight font-display">
+                    {currentProject.tema}
+                  </h2>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-950/90 border border-white/[0.08] rounded-xl shadow-inner">
+                  <button
+                    onClick={() => setActiveTab("bloco2_roteiro")}
+                    className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
+                      activeTab === "bloco2_roteiro"
+                        ? "bg-amber-400 text-slate-950 font-bold shadow-sm"
+                        : "text-slate-400 hover:text-slate-100"
+                    }`}
+                  >
+                    1. Vídeo & Roteiro ({currentProject.takes.length})
+                  </button>
+                  <button
+                    onClick={() => setActiveTab("bloco1_personagens")}
+                    className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
+                      activeTab === "bloco1_personagens"
+                        ? "bg-amber-400 text-slate-950 font-bold shadow-sm"
+                        : "text-slate-400 hover:text-slate-100"
+                    }`}
+                  >
+                    2. Personagens ({currentProject.personagens.length})
+                  </button>
+                  <button
+                    onClick={() => setActiveTab("bloco3_locucao")}
+                    className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
+                      activeTab === "bloco3_locucao"
+                        ? "bg-amber-400 text-slate-950 font-bold shadow-sm"
+                        : "text-slate-400 hover:text-slate-100"
+                    }`}
+                  >
+                    3. Falas PT-BR
+                  </button>
+                  <button
+                    onClick={() => setActiveTab("bloco4_seo")}
+                    className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
+                      activeTab === "bloco4_seo"
+                        ? "bg-amber-400 text-slate-950 font-bold shadow-sm"
+                        : "text-slate-400 hover:text-slate-100"
+                    }`}
+                  >
+                    4. SEO YouTube
+                  </button>
+                  <button
+                    onClick={() => setActiveTab("bloco5_thumbnail")}
+                    className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
+                      activeTab === "bloco5_thumbnail"
+                        ? "bg-amber-400 text-slate-950 font-bold shadow-sm"
+                        : "text-slate-400 hover:text-slate-100"
+                    }`}
+                  >
+                    5. Capa (Thumbnail)
+                  </button>
+                  <button
+                    onClick={() => setActiveTab("json_oficial")}
+                    className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
+                      activeTab === "json_oficial"
+                        ? "bg-amber-400 text-slate-950 font-bold shadow-sm"
+                        : "text-slate-400 hover:text-slate-100"
+                    }`}
+                  >
+                    JSON
+                  </button>
+                </div>
+              </div>
+
+              {/* ABA 1: ESTÚDIO DE VÍDEO LIMPO + ROTEIRO DE TAKES */}
+              {activeTab === "bloco2_roteiro" && (
+                <div className="space-y-8">
+                  <VideoPreviewPlayer
+                    project={currentProject}
+                    activeTakeIndex={activeTakeIndex}
+                    onSelectTake={setActiveTakeIndex}
+                    onUpdateTakeAudio={handleUpdateTakeAudio}
+                    onUpdateTakeImage={handleUpdateTakeImage}
+                    onUpdateTakeVeoVideo={handleUpdateTakeVeoVideo}
+                    onUpdateTakeText={handleUpdateTakeText}
+                    onUpdateCompiledVideo={handleUpdateCompiledVideo}
+                    onApplyAiEditedProject={handleApplyAiEditedProject}
+                    onMarkPublished={handleMarkPublished}
+                    onUpdateThumbnailUrl={(newUrl) =>
+                      setProjects((prev) =>
+                        prev.map((p) =>
+                          p.id === currentProject.id
+                            ? { ...p, thumbnailUrl: newUrl }
+                            : p
+                        )
+                      )
+                    }
+                    onRegenerateToken={async () => {
+                      const res = await googleYouTubeSignIn();
+                      if (res) {
+                        setYoutubeToken(res.accessToken);
+                        return res.accessToken;
+                      }
+                      return null;
+                    }}
+                    selectedVoice={selectedVoice}
+                    autoMultiVoice={autoMultiVoice}
+                    onDeleteProject={() => handleDeleteProject(currentProject.id)}
+                    onClearTakeMedia={handleClearTakeMedia}
+                    youtubeAccessToken={youtubeToken}
+                    onRequestYouTubeLogin={handleConnectYouTube}
+                    creditMode={creditMode}
+                    onChangeCreditMode={setCreditMode}
+                    discordWebhookUrl={discordWebhookUrl}
+                    autoSendDiscord={autoSendDiscord}
+                    onChangeDiscordWebhookUrl={(url: string) => {
+                      setDiscordWebhookUrl(url);
+                      saveDiscordWebhookConfig({
+                        webhookUrl: url,
+                        autoSendOnVideoReady: autoSendDiscord,
+                      });
+                    }}
+                  />
+
+                  <div className="bg-slate-900/80 backdrop-blur-md border border-white/[0.08] rounded-2xl overflow-hidden shadow-xl">
+                    <div className="px-6 py-4 border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-4">
+                      <div>
+                        <h3 className="text-base font-bold text-slate-100 font-display">
+                          Roteiro Completo de Takes ({currentProject.takes.length} Takes de 8s)
+                        </h3>
+                        <p className="text-xs text-slate-400 mt-0.5">
+                          Prompts em inglês com descrição física completa dos personagens + falas em PT-BR.
+                        </p>
+                      </div>
+
+                      <button
+                        onClick={() =>
+                          handleCopy(
+                            currentProject.takes
+                              .map(
+                                (t) =>
+                                  `TAKE 0${t.numero_take} (${t.duracao_segundos}s | ${t.tipo_audio})\nPROMPT VEO (EN): ${t.prompt_veo_en}\nFALA (PT-BR): "${t.fala_ptbr}"`
+                              )
+                              .join("\n\n---\n\n"),
+                            "all-takes-veo"
+                          )
+                        }
+                        className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold text-slate-950 bg-gradient-to-r from-amber-400 to-amber-300 hover:from-amber-300 hover:to-yellow-200 rounded-xl transition-all duration-150 active:scale-[0.98] cursor-pointer"
+                      >
+                        {copiedKey === "all-takes-veo" ? (
+                          <>
+                            <Check className="w-3.5 h-3.5" />
+                            <span>Todos os Takes Copiados!</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            <span>Copiar Todos os Takes</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+
+                    <div className="divide-y divide-white/[0.06]">
+                      {currentProject.takes.map((take, idx) => (
+                        <div
+                          key={take.numero_take}
+                          className="p-6 hover:bg-slate-950/50 transition-colors duration-150 space-y-3"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <div className="flex items-center gap-2 font-mono tabular-nums">
+                              <span className="text-amber-400 font-bold">
+                                TAKE 0{take.numero_take}
+                              </span>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-slate-300">
+                                {take.duracao_segundos}s
+                              </span>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-emerald-400">
+                                {take.personagem_voz}
+                              </span>
+                            </div>
+
+                            <div className="flex items-center gap-3">
+                              <button
+                                onClick={() =>
+                                  handleCopy(
+                                    take.prompt_veo_en,
+                                    `take-veo-${take.numero_take}`
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 px-2.5 py-1 bg-slate-800/90 hover:bg-slate-700 border border-white/[0.07] text-slate-200 rounded-lg transition-colors duration-150 cursor-pointer"
+                              >
+                                {copiedKey === `take-veo-${take.numero_take}` ? (
+                                  <>
+                                    <Check className="w-3 h-3 text-emerald-400" />
+                                    <span>Copiado!</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3 h-3 text-amber-400" />
+                                    <span>Copiar Prompt EN</span>
+                                  </>
+                                )}
+                              </button>
+
+                              <button
+                                onClick={() => {
+                                  setActiveTakeIndex(idx);
+                                  window.scrollTo({ top: 250, behavior: "smooth" });
+                                }}
+                                className="text-amber-400 hover:text-amber-300 font-medium cursor-pointer"
+                              >
+                                Selecionar no Monitor →
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="space-y-2">
+                            <div>
+                              <span className="block text-[11px] font-mono text-amber-400 mb-1">
+                                Fala PT-BR (Editável · €0,00 · Sincroniza com o Prompt Veo abaixo):
+                              </span>
+                              <textarea
+                                rows={2}
+                                value={take.fala_ptbr}
+                                onChange={(e) =>
+                                  handleUpdateTakeText(idx, {
+                                    fala_ptbr: e.target.value,
+                                  })
+                                }
+                                className="w-full p-2.5 bg-slate-950/90 border border-white/[0.09] hover:border-amber-400/50 focus:border-amber-400 focus:outline-none rounded-xl text-sm text-slate-100 font-medium leading-relaxed resize-y"
+                              />
+                            </div>
+
+                            <div>
+                              <span className="block text-[11px] font-mono text-slate-400 mb-1">
+                                Prompt Visual Veo (EN):
+                              </span>
+                              <textarea
+                                rows={3}
+                                value={take.prompt_veo_en}
+                                onChange={(e) =>
+                                  handleUpdateTakeText(idx, {
+                                    prompt_veo_en: e.target.value,
+                                  })
+                                }
+                                className="w-full p-3 bg-slate-950/90 border border-white/[0.07] hover:border-emerald-400/40 focus:border-emerald-400 focus:outline-none rounded-xl text-xs font-mono text-emerald-300 leading-relaxed resize-y"
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* ABA 2: FICHA DE PERSONAGENS E VOZES */}
+              {activeTab === "bloco1_personagens" && (
+                <div className="space-y-4">
+                  <div>
+                    <h3 className="text-base font-bold text-slate-100 font-display">
+                      Ficha de Personagens e Vozes (Consistência Visual 3D Pixar)
+                    </h3>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Prompts físicos fixos repetidos em todos os takes para manter os personagens idênticos.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {currentProject.personagens.map((char, idx) => (
+                      <div
+                        key={idx}
+                        className="bg-slate-900/80 backdrop-blur-md border border-white/[0.08] rounded-2xl p-5 space-y-3 flex flex-col justify-between shadow-lg"
+                      >
+                        <div className="space-y-2.5">
+                          <div className="flex items-center justify-between">
+                            <span className="text-sm font-bold text-amber-400 font-display">
+                              {char.nome}
+                            </span>
+                            <button
+                              onClick={() =>
+                                handleCopy(char.prompt_fisico_en, `char-${idx}`)
+                              }
+                              className="text-xs text-slate-300 hover:text-white inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              {copiedKey === `char-${idx}` ? (
+                                <Check className="w-3.5 h-3.5 text-emerald-400" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" />
+                              )}
+                              <span>
+                                {copiedKey === `char-${idx}`
+                                  ? "Copiado!"
+                                  : "Copiar Prompt EN"}
+                              </span>
+                            </button>
+                          </div>
+
+                          <div className="p-3.5 bg-slate-950/90 border border-white/[0.07] rounded-xl text-xs font-mono text-emerald-300 leading-relaxed">
+                            {char.prompt_fisico_en}
+                          </div>
+                        </div>
+
+                        <div className="pt-2.5 border-t border-white/[0.07] text-xs text-slate-300">
+                          <span className="text-slate-400">
+                            Perfil de Voz PT-BR:{" "}
+                          </span>
+                          {char.perfil_voz_ptbr}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* ABA 3: BLOCOS DE LOCUÇÃO SEPARADOS */}
+              {activeTab === "bloco3_locucao" && (
+                <div className="bg-slate-900/80 backdrop-blur-md border border-white/[0.08] rounded-2xl p-6 space-y-5 shadow-xl">
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <div>
+                      <h3 className="text-base font-bold text-slate-100 font-display">
+                        Blocos de Locução Separados (100% PT-BR)
+                      </h3>
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        Texto limpo em Português do Brasil separado por take e personagem.
+                      </p>
+                    </div>
+
+                    <button
+                      onClick={() =>
+                        handleCopy(
+                          currentProject.takes
+                            .map(
+                              (t) =>
+                                `Take 0${t.numero_take} (${t.personagem_voz}): ${t.fala_ptbr}`
+                            )
+                            .join("\n\n"),
+                          "clean-voiceover"
+                        )
+                      }
+                      className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold text-slate-950 bg-gradient-to-r from-amber-400 to-amber-300 hover:from-amber-300 hover:to-yellow-200 rounded-xl transition-all duration-150 active:scale-[0.98] cursor-pointer"
+                    >
+                      {copiedKey === "clean-voiceover" ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Locuções Copiadas!</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>Copiar Todas as Falas PT-BR</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    {currentProject.takes.map((t, idx) => (
+                      <div
+                        key={t.numero_take}
+                        className="p-4 bg-slate-950/90 border border-white/[0.07] hover:border-white/[0.14] rounded-xl flex flex-col sm:flex-row sm:items-start justify-between gap-4 transition-colors duration-150"
+                      >
+                        <div className="space-y-1.5 flex-1">
+                          <div className="flex items-center gap-2 text-xs font-mono tabular-nums text-amber-400">
+                            <span>Take 0{t.numero_take} (8s)</span>
+                            <span aria-hidden="true">·</span>
+                            <span>{t.personagem_voz}</span>
+                            <span className="text-emerald-400">· Editável (€0,00)</span>
+                          </div>
+                          <textarea
+                            rows={2}
+                            value={t.fala_ptbr}
+                            onChange={(e) =>
+                              handleUpdateTakeText(idx, {
+                                fala_ptbr: e.target.value,
+                              })
+                            }
+                            className="w-full p-2.5 bg-slate-900/90 border border-white/[0.09] hover:border-amber-400/50 focus:border-amber-400 focus:outline-none rounded-xl text-sm text-slate-100 leading-relaxed resize-y"
+                          />
+                        </div>
+
+                        <button
+                          onClick={() =>
+                            handleCopy(t.fala_ptbr, `fala-only-${t.numero_take}`)
+                          }
+                          className="text-xs text-slate-400 hover:text-amber-300 shrink-0 cursor-pointer pt-1"
+                        >
+                          {copiedKey === `fala-only-${t.numero_take}`
+                            ? "Copiada!"
+                            : "Copiar Fala"}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* ABA 4: PACOTE DE SEO PREMIUM PT-BR */}
+              {activeTab === "bloco4_seo" && (
+                <div className="bg-slate-900/80 backdrop-blur-md border border-white/[0.08] rounded-2xl p-6 space-y-6 shadow-xl">
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <div>
+                      <h3 className="text-base font-bold text-slate-100 font-display">
+                        Pacote de Super SEO Viral Infantil (100% PT-BR)
+                      </h3>
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        Títulos de alto CTR, descrição estruturada com capítulos (00:00), hashtags e 15 tags enviadas automaticamente ao YouTube.
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={handleBoostProjectSeo}
+                        disabled={isBoostingSeo}
+                        className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold text-slate-950 bg-gradient-to-r from-amber-400 to-amber-300 hover:from-amber-300 hover:to-yellow-200 rounded-xl transition-all duration-150 active:scale-[0.98] cursor-pointer disabled:opacity-50"
+                      >
+                        {isBoostingSeo ? (
+                          <>
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            <span>Turbinando SEO com IA...</span>
+                          </>
+                        ) : (
+                          <>
+                            <Sparkles className="w-3.5 h-3.5" />
+                            <span>Turbinar Super SEO Viral com IA</span>
+                          </>
+                        )}
+                      </button>
+
+                      {currentProject.youtubeUrl && (
+                        <button
+                          type="button"
+                          onClick={handleUpdateSeoOnPublishedVideo}
+                          disabled={isUpdatingYoutubeSeo}
+                          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 rounded-xl transition-all duration-150 active:scale-[0.98] cursor-pointer disabled:opacity-50"
+                        >
+                          {isUpdatingYoutubeSeo ? (
+                            <>
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              <span>Atualizando no YouTube...</span>
+                            </>
+                          ) : (
+                            <>
+                              <RefreshCw className="w-3.5 h-3.5" />
+                              <span>Atualizar SEO no Vídeo do YouTube</span>
+                            </>
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {seoYoutubeStatus && (
+                    <div
+                      className={`p-3.5 rounded-xl text-xs border flex items-center gap-2 ${
+                        seoYoutubeStatus.startsWith("Erro")
+                          ? "bg-rose-950/70 border-rose-500/40 text-rose-200"
+                          : "bg-emerald-950/70 border-emerald-500/40 text-emerald-200"
+                      }`}
+                    >
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      <span>{seoYoutubeStatus}</span>
+                    </div>
+                  )}
+
+                  <div className="space-y-2">
+                    <span className="block text-xs font-medium text-slate-400">
+                      3 Títulos Magnéticos em PT-BR (O 1º é usado na postagem):
+                    </span>
+                    {currentProject.seo.titulos.map((tit, idx) => (
+                      <div
+                        key={idx}
+                        className="p-3.5 bg-slate-950/90 border border-white/[0.07] rounded-xl flex items-center justify-between gap-4"
+                      >
+                        <span className="text-sm font-semibold text-slate-100">
+                          0{idx + 1}. {tit}
+                        </span>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {idx > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const reordered = [
+                                  tit,
+                                  ...currentProject.seo.titulos.filter(
+                                    (_, i) => i !== idx
+                                  ),
+                                ];
+                                setProjects((prev) =>
+                                  prev.map((p) =>
+                                    p.id === currentProject.id
+                                      ? {
+                                          ...p,
+                                          seo: { ...p.seo, titulos: reordered },
+                                        }
+                                      : p
+                                  )
+                                );
+                              }}
+                              className="text-xs text-emerald-400 hover:text-emerald-300 cursor-pointer"
+                            >
+                              Usar como Principal
+                            </button>
+                          )}
+                          <button
+                            onClick={() => handleCopy(tit, `seo-tit-${idx}`)}
+                            className="text-xs text-amber-400 hover:text-amber-300 cursor-pointer"
+                          >
+                            {copiedKey === `seo-tit-${idx}` ? "Copiado!" : "Copiar"}
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-slate-400 font-medium">
+                        Descrição Completa Otimizada (com Capítulos & Hashtags):
+                      </span>
+                      <button
+                        onClick={() =>
+                          handleCopy(currentProject.seo.descricao, "seo-desc")
+                        }
+                        className="text-amber-400 hover:text-amber-300 cursor-pointer"
+                      >
+                        {copiedKey === "seo-desc" ? "Copiada!" : "Copiar Descrição"}
+                      </button>
+                    </div>
+                    <pre className="p-4 bg-slate-950/90 border border-white/[0.07] rounded-xl text-xs text-slate-200 whitespace-pre-wrap font-sans leading-relaxed">
+                      {currentProject.seo.descricao}
+                    </pre>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-slate-400 font-medium">
+                        15 Tags de Alto Volume de Busca ({currentProject.seo.tags.length} tags):
+                      </span>
+                      <button
+                        onClick={() =>
+                          handleCopy(
+                            currentProject.seo.tags.join(", "),
+                            "seo-15-tags"
+                          )
+                        }
+                        className="text-amber-400 hover:text-amber-300 cursor-pointer"
+                      >
+                        {copiedKey === "seo-15-tags"
+                          ? "Tags Copiadas!"
+                          : "Copiar 15 Tags"}
+                      </button>
+                    </div>
+                    <div className="p-3.5 bg-slate-950/90 border border-white/[0.07] rounded-xl text-xs font-mono text-slate-300 leading-relaxed">
+                      {currentProject.seo.tags.join(", ")}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-slate-400 font-medium">
+                        Hashtags Oficiais (Incluídas Automaticamente no Envio):
+                      </span>
+                      <button
+                        onClick={() =>
+                          handleCopy(
+                            currentProject.seo.hashtags.join(" "),
+                            "seo-hashtags"
+                          )
+                        }
+                        className="text-amber-400 hover:text-amber-300 cursor-pointer"
+                      >
+                        {copiedKey === "seo-hashtags"
+                          ? "Copiadas!"
+                          : "Copiar Hashtags"}
+                      </button>
+                    </div>
+                    <div className="p-3.5 bg-slate-950/90 border border-white/[0.07] rounded-xl text-xs font-mono text-amber-400">
+                      {currentProject.seo.hashtags.join("  ")}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* ABA 5: THUMBNAIL (SEPARADA DAS CENAS DO VÍDEO) */}
+              {activeTab === "bloco5_thumbnail" && (
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                  <div className="lg:col-span-7 bg-slate-900/80 backdrop-blur-md border border-white/[0.08] rounded-2xl p-6 space-y-5 shadow-xl">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <h3 className="text-base font-bold text-slate-100 font-display">
+                          Capa Exclusiva do Vídeo · Thumbnail ({currentProject.thumbnail.aspect_ratio})
+                        </h3>
+                        <p className="text-xs text-slate-400 mt-0.5">
+                          Gerada automaticamente para cada história e comprimida (&lt;1 MB JPEG) para envio direto ao YouTube.
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          onClick={() => handleRenderRealThumbnail(currentProject)}
+                          disabled={isRenderingThumb}
+                          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold text-slate-950 bg-gradient-to-r from-amber-400 to-amber-300 hover:from-amber-300 hover:to-yellow-200 rounded-xl transition-all duration-150 active:scale-[0.98] cursor-pointer disabled:opacity-50"
+                        >
+                          {isRenderingThumb ? (
+                            <>
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              <span>Renderizando Capa 3D...</span>
+                            </>
+                          ) : (
+                            <>
+                              <ImageIcon className="w-3.5 h-3.5" />
+                              <span>Gerar Nova Thumbnail 3D</span>
+                            </>
+                          )}
+                        </button>
+
+                        {currentProject.youtubeUrl && (
+                          <button
+                            type="button"
+                            onClick={handleUploadThumbnailToPublishedVideo}
+                            disabled={isUploadingThumbOnly}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-emerald-300 bg-emerald-950/70 hover:bg-emerald-900/70 border border-emerald-500/50 rounded-xl transition-all duration-150 active:scale-[0.98] cursor-pointer disabled:opacity-50"
+                          >
+                            {isUploadingThumbOnly ? (
+                              <>
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                <span>Enviando Capa ao YouTube...</span>
+                              </>
+                            ) : (
+                              <>
+                                <Upload className="w-3.5 h-3.5" />
+                                <span>Enviar Capa para o Vídeo no YouTube</span>
+                              </>
+                            )}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {thumbUploadStatus && (
+                      <div
+                        className={`p-3.5 rounded-xl text-xs border ${
+                          thumbUploadStatus.startsWith("Erro:")
+                            ? "bg-rose-950/60 border-rose-500/40 text-rose-200"
+                            : "bg-emerald-950/60 border-emerald-500/40 text-emerald-200"
+                        }`}
+                      >
+                        {thumbUploadStatus}
+                      </div>
+                    )}
+
+                    <div className="space-y-1.5">
+                      <label className="block text-xs text-amber-400 font-semibold">
+                        Título Chamativo 3D na Placa de Madeira da Capa (PT-BR):
+                      </label>
+                      <input
+                        type="text"
+                        value={
+                          currentProject.thumbnail.titulo_capa_ptbr ||
+                          currentProject.tema.toUpperCase()
+                        }
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setProjects((prev) =>
+                            prev.map((p) =>
+                              p.id === currentProject.id
+                                ? {
+                                    ...p,
+                                    thumbnail: {
+                                      ...p.thumbnail,
+                                      titulo_capa_ptbr: val,
+                                    },
+                                  }
+                                : p
+                            )
+                          );
+                        }}
+                        placeholder="Ex: SANSÃO: O HOMEM MAIS FORTE DA BÍBLIA!"
+                        className="w-full px-3.5 py-2.5 bg-slate-950/90 border border-amber-500/40 rounded-xl text-sm font-bold text-amber-300 focus:outline-none focus:border-amber-400 focus:ring-2 focus:ring-amber-400/20 transition-all duration-150"
+                      />
+                      <p className="text-[11px] text-slate-400">
+                        Padrão Oficial em 3 Zonas: 1) Topo com logo 3D &quot;MUNDO ENCANTADO&quot; + Mascote fazendo joinha · 2) Centro com Herói + Mascote admirado · 3) Base com placa de madeira e este título em letras 3D amarelas e brancas com contorno vermelho.
+                      </p>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-slate-400 font-medium">
+                          Prompt da Thumbnail (Inglês):
+                        </span>
+                        <button
+                          onClick={() =>
+                            handleCopy(
+                              currentProject.thumbnail.prompt_en,
+                              "thumb-prompt-en"
+                            )
+                          }
+                          className="text-amber-400 hover:text-amber-300 cursor-pointer"
+                        >
+                          {copiedKey === "thumb-prompt-en"
+                            ? "Prompt Copiado!"
+                            : "Copiar Prompt EN"}
+                        </button>
+                      </div>
+                      <div className="p-4 bg-slate-950/90 border border-white/[0.07] rounded-xl text-xs font-mono text-emerald-300 leading-relaxed">
+                        {currentProject.thumbnail.prompt_en}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <span className="block text-xs text-slate-400 font-medium">
+                        Ideia Visual da Capa (PT-BR):
+                      </span>
+                      <div className="p-4 bg-slate-950/90 border border-white/[0.07] rounded-xl text-sm text-slate-200 leading-relaxed">
+                        {currentProject.thumbnail.ideia_visual_ptbr}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="lg:col-span-5 bg-slate-900/80 backdrop-blur-md border border-white/[0.08] rounded-2xl p-6 space-y-4 shadow-xl">
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-base font-bold text-slate-100 font-display">
+                        Prévia da Thumbnail ({currentProject.thumbnail.aspect_ratio})
+                      </h3>
+                      <a
+                        href={currentProject.thumbnailUrl}
+                        download={`thumbnail-${currentProject.id}.png`}
+                        className="text-xs font-semibold text-amber-400 hover:text-amber-300"
+                      >
+                        Baixar Capa
+                      </a>
+                    </div>
+                    <div className="relative rounded-xl overflow-hidden border border-white/[0.1] bg-black/95 flex items-center justify-center min-h-[260px] shadow-2xl">
+                      <img
+                        src={currentProject.thumbnailUrl}
+                        alt={currentProject.tema}
+                        referrerPolicy="no-referrer"
+                        className={
+                          currentProject.proporcao === "9:16"
+                            ? "max-h-[400px] w-auto object-contain"
+                            : "w-full aspect-video object-cover"
+                        }
+                      />
+                      {isRenderingThumb && (
+                        <div className="absolute inset-0 bg-slate-950/85 backdrop-blur-xs flex flex-col items-center justify-center gap-2 p-4 text-center">
+                          <Loader2 className="w-6 h-6 animate-spin text-amber-400" />
+                          <span className="text-xs font-semibold text-amber-300">
+                            Gerando Capa 3D Pixar Exclusiva desta História...
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* ABA JSON OFICIAL */}
+              {activeTab === "json_oficial" && (
+                <div className="bg-slate-900/80 backdrop-blur-md border border-white/[0.08] rounded-2xl p-6 space-y-4 shadow-xl">
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <div>
+                      <h3 className="text-base font-bold text-slate-100 font-display">
+                        JSON Estruturado Oficial
+                      </h3>
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        Pacote completo da produção em formato JSON.
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-2.5">
+                      <button
+                        onClick={() =>
+                          handleCopy(
+                            JSON.stringify(officialJsonPayload, null, 2),
+                            "official-json"
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-100 bg-slate-800/90 hover:bg-slate-700 border border-white/[0.08] rounded-xl transition-all duration-150 active:scale-[0.98] cursor-pointer"
+                      >
+                        {copiedKey === "official-json" ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-emerald-400" />
+                            <span>JSON Copiado!</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5 text-amber-400" />
+                            <span>Copiar JSON</span>
+                          </>
+                        )}
+                      </button>
+
+                      <button
+                        onClick={handleDownloadOfficialJson}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-slate-950 bg-gradient-to-r from-amber-400 to-amber-300 hover:from-amber-300 hover:to-yellow-200 rounded-xl transition-all duration-150 active:scale-[0.98] cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Baixar .JSON</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <pre className="p-4 bg-slate-950/90 border border-white/[0.07] rounded-xl text-xs font-mono text-emerald-300 overflow-x-auto max-h-[540px] leading-relaxed">
+                    {JSON.stringify(officialJsonPayload, null, 2)}
+                  </pre>
+                </div>
+              )}
+            </>
+          )}
+        </main>
+      </div>
+
+      <StudioSettingsModal
+        isOpen={showSettingsModal}
+        onClose={() => setShowSettingsModal(false)}
+        studioPassword={studioPassword}
+        onUpdateStudioPassword={handleSaveNewStudioPassword}
+        autoGenerateThumbnail={autoGenerateThumbnail}
+        onChangeAutoGenerateThumbnail={(val: boolean) => {
+          setAutoGenerateThumbnail(val);
+          try {
+            localStorage.setItem("youstory_auto_thumb", String(val));
+          } catch {}
+        }}
+        autoMultiVoice={autoMultiVoice}
+        onChangeAutoMultiVoice={(val: boolean) => setAutoMultiVoice(val)}
+        discordWebhookUrl={discordWebhookUrl}
+        onChangeDiscordWebhookUrl={(url: string) => {
+          setDiscordWebhookUrl(url);
+          saveDiscordWebhookConfig({
+            webhookUrl: url,
+            autoSendOnVideoReady: autoSendDiscord,
+          });
+        }}
+        autoSendDiscord={autoSendDiscord}
+        onChangeAutoSendDiscord={(val: boolean) => {
+          setAutoSendDiscord(val);
+          saveDiscordWebhookConfig({
+            webhookUrl: discordWebhookUrl,
+            autoSendOnVideoReady: val,
+          });
+        }}
+        onLockStudio={handleLockStudio}
+      />
+
+      <ModelConfigModal
+        isOpen={showModelConfigModal}
+        onClose={() => setShowModelConfigModal(false)}
+        initialModelId={selectedModelo}
+        modelsConfig={modelsConfig}
+        onSaveModelConfig={(modelId, updated) => {
+          const next = { ...modelsConfig, [modelId]: updated };
+          setModelsConfig(next);
+          saveCustomModelsConfig(next);
+        }}
+        onResetModelConfig={(modelId) => {
+          if (!DEFAULT_MODELS_CONFIG[modelId]) return;
+          const next = {
+            ...modelsConfig,
+            [modelId]: { ...DEFAULT_MODELS_CONFIG[modelId] },
+          };
+          setModelsConfig(next);
+          saveCustomModelsConfig(next);
+        }}
+        onDeleteCustomModel={(modelId) => {
+          if (modelId <= 5) return;
+          const next = { ...modelsConfig };
+          delete next[modelId];
+          setModelsConfig(next);
+          saveCustomModelsConfig(next);
+          if (selectedModelo === modelId) {
+            setSelectedModelo(5);
+          }
+        }}
+        onSelectActiveModel={(modelId) => {
+          setSelectedModelo(modelId);
+        }}
+      />
+    </div>
+  );
+}

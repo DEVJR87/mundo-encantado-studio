@@ -1,0 +1,6 @@
+{
+  "name": "Lumen PT — Automação de YouTube em Português",
+  "description": "Sistema multi-agente de automação de canais de YouTube (inspirado no youtube-automation-agent) com geração de pesquisa, roteiros, locução TTS e vídeos 100% em Português (PT-BR e PT-PT).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
