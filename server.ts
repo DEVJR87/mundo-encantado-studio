@@ -1,6 +1,5 @@
 import express from "express";
 import path from "path";
-import { createServer as createViteServer } from "vite";
 import { GoogleGenAI, Type } from "@google/genai";
 import dotenv from "dotenv";
 
@@ -23,9 +22,97 @@ const imageCache = new Map<string, string>();
 const veoVideoCache = new Map<string, string>();
 loadPersistentMediaCache(ttsCache, imageCache, veoVideoCache);
 
-function getGenAIClient() {
+// Smart Multi-Key Pool & Automatic Failover Rotation (handles 402 Depleted Credits & 429 Quota Limits)
+const exhaustedKeyCooldownUntil = new Map<string, number>();
+let roundRobinKeyIndex = 0;
+
+function getGeminiApiKeyPool(): string[] {
+  const rawSources = [
+    process.env.GEMINI_API_KEYS,
+    process.env.GEMINI_API_KEY,
+    process.env.GEMINI_API_KEY_1,
+    process.env.GEMINI_API_KEY_2,
+    process.env.GEMINI_API_KEY_3,
+    process.env.GEMINI_API_KEY_4,
+    process.env.GEMINI_API_KEY_5,
+    process.env.GEMINI_API_KEY_6,
+    process.env.GEMINI_API_KEY_7,
+    process.env.GEMINI_API_KEY_8,
+    process.env.GEMINI_API_KEY_9,
+    process.env.GEMINI_API_KEY_10,
+  ];
+
+  const pool: string[] = [];
+  for (const raw of rawSources) {
+    if (!raw || typeof raw !== "string") continue;
+    const parts = raw
+      .split(/[,;\n\r]+/)
+      .map((s) => s.trim().replace(/^["']|["']$/g, ""))
+      .filter(
+        (s) =>
+          s.length > 10 &&
+          s !== "MY_GEMINI_API_KEY" &&
+          !pool.includes(s)
+      );
+    pool.push(...parts);
+  }
+
+  if (pool.length === 0 && process.env.GEMINI_API_KEY) {
+    pool.push(process.env.GEMINI_API_KEY.trim());
+  }
+  return pool;
+}
+
+function getOrderedCandidateKeys(): string[] {
+  const pool = getGeminiApiKeyPool();
+  if (pool.length <= 1) return pool;
+
+  const now = Date.now();
+  const active: string[] = [];
+  const coolingDown: string[] = [];
+
+  for (let i = 0; i < pool.length; i++) {
+    const idx = (roundRobinKeyIndex + i) % pool.length;
+    const key = pool[idx];
+    const cooldownUntil = exhaustedKeyCooldownUntil.get(key) || 0;
+    if (cooldownUntil > now) {
+      coolingDown.push(key);
+    } else {
+      active.push(key);
+    }
+  }
+
+  return [...active, ...coolingDown];
+}
+
+function markKeyExhaustedIfNeeded(apiKey: string, errorMessage: string): boolean {
+  const msg = errorMessage || "";
+  const isDepleted402 =
+    msg.includes("402") ||
+    msg.toLowerCase().includes("prepayment credits are depleted");
+  const isQuotaOrAuthError =
+    isDepleted402 ||
+    msg.includes("429") ||
+    msg.includes("RESOURCE_EXHAUSTED") ||
+    msg.includes("quota") ||
+    msg.includes("API_KEY_INVALID") ||
+    msg.includes("403");
+
+  if (isQuotaOrAuthError && apiKey) {
+    // Cooldown: 30 minutes for 402 (depleted balance), 90 seconds for 429 rate limit
+    const cooldownMs = isDepleted402 ? 30 * 60 * 1000 : 90 * 1000;
+    exhaustedKeyCooldownUntil.set(apiKey, Date.now() + cooldownMs);
+    roundRobinKeyIndex = (roundRobinKeyIndex + 1) % Math.max(1, getGeminiApiKeyPool().length);
+    return true;
+  }
+  return false;
+}
+
+function getGenAIClient(specificApiKey?: string) {
+  const chosenKey =
+    specificApiKey || getOrderedCandidateKeys()[0] || process.env.GEMINI_API_KEY;
   return new GoogleGenAI({
-    apiKey: process.env.GEMINI_API_KEY,
+    apiKey: chosenKey,
     httpOptions: {
       headers: {
         "User-Agent": "aistudio-build",
@@ -34,7 +121,7 @@ function getGenAIClient() {
   });
 }
 
-// Helper: Resilient Gemini call with smart quota protection (never retries if limit: 0, waits gracefully on 429/503)
+// Helper: Resilient Gemini call with Multi-Key Rotation (402/429 failover) & automatic public Gemini API fallback for Vercel
 async function generateWithResilience(params: {
   primaryModel: string;
   fallbackModel?: string;
@@ -42,45 +129,82 @@ async function generateWithResilience(params: {
   config?: any;
   maxRetries?: number;
 }) {
-  const ai = getGenAIClient();
-  const modelsToTry = params.fallbackModel
+  const candidateKeys = getOrderedCandidateKeys();
+  const keysToTry = candidateKeys.length > 0 ? candidateKeys : [""];
+
+  const baseModels = params.fallbackModel
     ? [params.primaryModel, params.fallbackModel]
     : [params.primaryModel];
+
+  // Ensure external deployments (Vercel) using standard GEMINI_API_KEY seamlessly fall back to public Gemini 2.5 models
+  const isTtsCall = params.primaryModel.includes("tts");
+  const isImageCall =
+    params.primaryModel.includes("image") ||
+    params.primaryModel.includes("banana");
+  const publicFallbackModel = isTtsCall
+    ? "gemini-2.5-flash-preview-tts"
+    : isImageCall
+    ? "gemini-2.5-flash-image"
+    : "gemini-2.5-flash";
+
+  const modelsToTry = Array.from(
+    new Set([...baseModels, publicFallbackModel])
+  );
   const maxRetries = params.maxRetries ?? 2;
 
   let lastError: any = null;
 
-  for (const modelName of modelsToTry) {
-    for (let attempt = 1; attempt <= maxRetries; attempt++) {
-      try {
-        const response = await ai.models.generateContent({
-          model: modelName,
-          contents: params.contents,
-          config: params.config,
-        });
-        return response;
-      } catch (err: any) {
-        lastError = err;
-        const msg = String(err?.message || "");
+  for (const apiKey of keysToTry) {
+    const ai = getGenAIClient(apiKey || undefined);
+    let keyExhausted = false;
 
-        // If a model has limit: 0 on the current tier, do NOT retry it; move to next model immediately
-        if (msg.includes("limit: 0")) {
+    for (const modelName of modelsToTry) {
+      if (keyExhausted) break;
+
+      for (let attempt = 1; attempt <= maxRetries; attempt++) {
+        try {
+          const response = await ai.models.generateContent({
+            model: modelName,
+            contents: params.contents,
+            config: params.config,
+          });
+          return response;
+        } catch (err: any) {
+          lastError = err;
+          const msg = String(err?.message || "");
+
+          // If this API key is out of credits (402) or rate-limited (429) and we have more keys in the pool, switch to next key immediately!
+          if (
+            keysToTry.length > 1 &&
+            markKeyExhaustedIfNeeded(apiKey, msg)
+          ) {
+            keyExhausted = true;
+            break;
+          }
+
+          // If a model has limit: 0 or 404 on the current tier, do NOT retry the same model; move to next model immediately
+          if (
+            msg.includes("limit: 0") ||
+            msg.includes("404") ||
+            msg.includes("NOT_FOUND")
+          ) {
+            break;
+          }
+
+          const isTransient =
+            msg.includes("503") ||
+            msg.includes("UNAVAILABLE") ||
+            msg.includes("429") ||
+            msg.includes("overloaded") ||
+            msg.includes("high demand");
+
+          if (isTransient && attempt < maxRetries) {
+            const waitMs = msg.includes("429") ? 2500 : attempt * 1500;
+            await new Promise((r) => setTimeout(r, waitMs));
+            continue;
+          }
           break;
         }
-
-        const isTransient =
-          msg.includes("503") ||
-          msg.includes("UNAVAILABLE") ||
-          msg.includes("429") ||
-          msg.includes("overloaded") ||
-          msg.includes("high demand");
-
-        if (isTransient && attempt < maxRetries) {
-          const waitMs = msg.includes("429") ? 3500 : attempt * 1500;
-          await new Promise((r) => setTimeout(r, waitMs));
-          continue;
-        }
-        break;
       }
     }
   }
@@ -790,8 +914,6 @@ app.post("/api/youstory/render-veo-take", async (req, res) => {
       });
     }
 
-    const ai = getGenAIClient();
-
     // Build input: if a 3D Pixar reference image is available as base64 data URL, pass it to animate that exact scene; otherwise Text-to-Video
     let interactionInput: any = `${promptEn}. Smooth 3D Pixar/Disney character animation with expressive facial movement, natural body motion, and lively cinematic lighting.`;
 
@@ -819,22 +941,44 @@ app.post("/api/youstory/render-veo-take", async (req, res) => {
       ];
     }
 
-    const interaction = await ai.interactions.create(
-      {
-        model: "gemini-omni-1.2-flash",
-        input: interactionInput,
-        background: false,
-        store: false,
-        stream: false,
-        response_format: {
-          type: "video",
-          aspect_ratio: validAspect,
-          duration: validDuration,
-          resolution: "720p",
-        },
-      } as any,
-      { timeout: 300000 }
-    );
+    const candidateKeys = getOrderedCandidateKeys();
+    const keysToTry = candidateKeys.length > 0 ? candidateKeys : [""];
+    let interaction: any = null;
+    let lastVeoError: any = null;
+
+    for (const apiKey of keysToTry) {
+      try {
+        const ai = getGenAIClient(apiKey || undefined);
+        interaction = await ai.interactions.create(
+          {
+            model: "gemini-omni-1.2-flash",
+            input: interactionInput,
+            background: false,
+            store: false,
+            stream: false,
+            response_format: {
+              type: "video",
+              aspect_ratio: validAspect,
+              duration: validDuration,
+              resolution: "720p",
+            },
+          } as any,
+          { timeout: 300000 }
+        );
+        break;
+      } catch (veoErr: any) {
+        lastVeoError = veoErr;
+        const msg = String(veoErr?.message || "");
+        if (keysToTry.length > 1 && markKeyExhaustedIfNeeded(apiKey, msg)) {
+          continue;
+        }
+        throw veoErr;
+      }
+    }
+
+    if (!interaction && lastVeoError) {
+      throw lastVeoError;
+    }
 
     const videoPart = (interaction as any).output_video;
     if (videoPart?.data) {
@@ -909,12 +1053,12 @@ app.post("/api/youstory/ai-edit", async (req, res) => {
 O usuário já tem um projeto gerado e pediu uma melhoria ou edição na apresentação do vídeo.
 Você deve analisar o pedido do usuário ("${instruction}") e retornar:
 1. As configurações visuais e sonoras de Pós-Produção recomendadas:
-   - subtitleStyle: "retention_pop" (Retenção Infantil Pop com salto, cores e emojis), "big_kids" (Legenda Grande Infantil), "karaoke_gold" (Destaque amarelo por palavra), "cinema_clean" (Clássico limpo) ou "none" (Sem legenda).
+   - subtitleStyle: "retention_pop" (Badge Pop Dourado c/ caixa preta e borda ouro), "big_kids" (Badge Infantil Gigante), "neon_sky_badge" (Badge Neon Celeste), "emerald_kids_badge" (Badge Esmeralda Kids), "parchment_gold" (Badge Pergaminho Bíblico), "shorts_impact_3d" (Shorts Impacto 3D), "karaoke_gold" (Karaokê Dourado), "cinema_clean" (Clássico limpo) ou "none" (Sem legenda).
    - magicParticles: true ou false.
-   - particleStyle: "auto_context", "gold_stars", "celestial_glow", "joyful_confetti" ou "off".
-   - transitionStyle: "magic_flash", "circle_iris" ou "smooth_fade".
+   - particleStyle: "auto_context", "gold_stars", "celestial_glow", "joyful_confetti", "angel_feathers", "nature_leaves", "fireflies_night", "water_bubbles" ou "off".
+   - transitionStyle: "magic_flash", "circle_iris", "smooth_fade", "golden_curtain", "star_burst_wipe" ou "zoom_punch".
    - colorGrading: "pixar_warm" (Quente e Dourado), "vibrant_pop" (Ultra Colorido) ou "soft_dream" (Suave Acolhedor).
-   - bgMusicMood: "heroic_victory" (Coragem & Vitória Heroica p/ Sansão, Davi, Heróis), "joyful_adventure" (Aventura Infantil Alegre & Saltitante), "miracle_strings" (Cordas Celestiais de Milagre), "celestial_harp" (Harpa Dourada dos Anjinhos), "shepherd_flute" (Flauta Pastoril do Campo), "water_wonder" (Ondas Mágicas & Milagres no Mar), "gentle_lullaby" (Caixinha de Música & Ninar Suave), "auto_smart" ou "none".
+   - bgMusicMood: "heroic_victory", "joyful_adventure", "miracle_strings", "celestial_harp", "shepherd_flute", "water_wonder", "gentle_lullaby", "royal_trumpet", "angelic_choir", "playful_marimba", "desert_caravan", "cozy_acoustic", "rainbow_promise", "epic_drums", "auto_smart" ou "none".
    - cameraMotion: "dynamic_3d" (Zoom e Panorâmica Dinâmica) ou "gentle_float" (Flutuação Suave).
 2. Os takes atualizados (caso o usuário tenha pedido para deixar as falas mais emocionantes, mais curtas, mais alegres, corrigir algum take específico ou melhorar os prompts visuais em inglês mantendo as 7 Regras de Ouro).
 3. Um resumo curto em PT-BR explicando o que você editou no vídeo.`;
@@ -1087,6 +1231,7 @@ Regras obrigatórias:
 
 async function startServer() {
   if (process.env.NODE_ENV !== "production") {
+    const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: "spa",

@@ -49,8 +49,13 @@ import {
   drawHighRetentionSubtitles,
   drawTakeTransitionOverlay,
   EMOTION_KEYWORDS,
+  getSubtitleBadgePalette,
+  MUSIC_MOOD_OPTIONS,
+  PARTICLE_STYLE_OPTIONS,
   playLiveMusicThemeSample,
   resolveMusicThemeForProject,
+  SUBTITLE_STYLE_OPTIONS,
+  TRANSITION_STYLE_OPTIONS,
   triggerContextualTakeSFX,
   triggerPolyphonicMusicStep,
 } from "../services/agent7FinishingEngine";
@@ -1770,6 +1775,7 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
 
           <div className="bg-black/95 rounded-xl p-3 border border-white/[0.08] flex justify-center shadow-2xl">
             <video
+              key={project.compiledVideoUrl}
               src={project.compiledVideoUrl}
               controls
               className={
@@ -2044,7 +2050,7 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
                       </div>
                     )}
 
-                  {/* Live Agent 7 Subtitles Preview Over Veo MP4 */}
+                  {/* Live Agent 7 Subtitles Preview Over Veo MP4 (1:1 com Canvas) */}
                   {postConfig.subtitleStyle !== "none" &&
                     (() => {
                       const words = currentTake.fala_ptbr
@@ -2055,14 +2061,15 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
                         Math.floor(takeProgress * words.length),
                         words.length - 1
                       );
+                      const palette = getSubtitleBadgePalette(
+                        postConfig.subtitleStyle
+                      );
                       const chunkSize =
-                        postConfig.subtitleStyle === "retention_pop"
-                          ? 3
-                          : postConfig.subtitleStyle === "big_kids"
-                          ? 4
-                          : postConfig.subtitleStyle === "karaoke_gold"
+                        postConfig.subtitleStyle === "karaoke_gold"
                           ? 5
-                          : 7;
+                          : postConfig.subtitleStyle === "cinema_clean"
+                          ? 7
+                          : palette.chunkSize;
                       const chunkIndex = Math.floor(activeWordIdx / chunkSize);
                       const chunkWords = words.slice(
                         chunkIndex * chunkSize,
@@ -2072,12 +2079,23 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
 
                       return (
                         <div className="absolute bottom-11 left-2 right-2 pointer-events-none flex flex-col items-center justify-center text-center px-2">
-                          <div className="bg-slate-950/85 border border-amber-400/50 rounded-xl px-2.5 py-1.5 shadow-xl backdrop-blur-xs max-w-[95%]">
+                          <div
+                            style={{
+                              backgroundColor: palette.hasBox
+                                ? palette.boxBg
+                                : "rgba(15,23,42,0.75)",
+                              borderColor: palette.hasBox
+                                ? palette.boxBorder
+                                : "rgba(255,255,255,0.18)",
+                            }}
+                            className="border-2 rounded-2xl px-3.5 py-2 shadow-2xl backdrop-blur-xs max-w-[95%]"
+                          >
                             <div
                               className={`flex flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 font-extrabold tracking-tight ${
-                                postConfig.subtitleStyle === "big_kids"
+                                postConfig.subtitleStyle === "big_kids" ||
+                                postConfig.subtitleStyle === "shorts_impact_3d"
                                   ? "text-base sm:text-lg uppercase"
-                                  : postConfig.subtitleStyle === "retention_pop"
+                                  : palette.uppercase
                                   ? "text-sm sm:text-base uppercase"
                                   : "text-xs sm:text-sm"
                               }`}
@@ -2088,19 +2106,22 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
                                   .replace(/[.,!?;:"'”’()-]/g, "");
                                 const emo = EMOTION_KEYWORDS[clean];
                                 const isCurrent = i === activeInChunk;
+                                const displayWord = palette.uppercase
+                                  ? w.toUpperCase()
+                                  : w;
                                 return (
                                   <span
                                     key={i}
                                     style={{
                                       color: isCurrent
-                                        ? emo?.color || "#FBBF24"
-                                        : "#FFFFFF",
+                                        ? emo?.color || palette.activeColor
+                                        : palette.inactiveColor,
                                     }}
                                     className={`transition-transform duration-100 drop-shadow-[0_2px_3px_rgba(0,0,0,0.95)] ${
-                                      isCurrent ? "scale-110" : "opacity-95"
+                                      isCurrent ? "scale-105" : "opacity-95"
                                     }`}
                                   >
-                                    {w}
+                                    {displayWord}
                                     {isCurrent && emo?.emoji
                                       ? ` ${emo.emoji}`
                                       : ""}
@@ -2461,10 +2482,30 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
               type="button"
               onClick={() => {
                 const nextSeed = (postConfig.variationSeed || 1) + 1;
+                const badgeStyles = SUBTITLE_STYLE_OPTIONS.filter(
+                  (s) => s.id !== "none"
+                );
+                const pickedSub =
+                  badgeStyles[nextSeed % badgeStyles.length]?.id ||
+                  "retention_pop";
+                const activeParticles = PARTICLE_STYLE_OPTIONS.filter(
+                  (pt) => pt.id !== "off"
+                );
+                const pickedPart =
+                  activeParticles[nextSeed % activeParticles.length]?.id ||
+                  "auto_context";
+                const pickedTrans =
+                  TRANSITION_STYLE_OPTIONS[
+                    nextSeed % TRANSITION_STYLE_OPTIONS.length
+                  ]?.id || "magic_flash";
                 setPostConfig((p) => ({
                   ...p,
+                  subtitleStyle:
+                    p.subtitleStyle === "none" ? "none" : pickedSub,
                   bgMusicMood: "auto_smart",
-                  particleStyle: "auto_context",
+                  magicParticles: true,
+                  particleStyle: pickedPart,
+                  transitionStyle: pickedTrans,
                   variationSeed: nextSeed,
                 }));
                 playLiveMusicThemeSample(
@@ -2474,7 +2515,7 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
                   nextSeed
                 );
               }}
-              title="Sorteia uma nova melodia do Pool, variação de câmara, partículas e SFX para que nenhum vídeo seja igual"
+              title="Sorteia uma nova melodia do Pool (14 trilhas), estilo de legenda, partículas e transição para que nenhum vídeo seja igual"
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-emerald-300 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 rounded-xl transition-all duration-150 active:scale-[0.98] cursor-pointer"
             >
               <Shuffle className="w-3.5 h-3.5" />
@@ -2526,7 +2567,7 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
           <div>
             <label className="block text-slate-400 mb-1">
-              Legendas de Alta Retenção:
+              Legendas de Alta Retenção (8 Estilos):
             </label>
             <select
               value={postConfig.subtitleStyle}
@@ -2538,24 +2579,18 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
               }
               className="w-full px-3 py-2 bg-slate-950/90 border border-white/[0.08] rounded-xl text-slate-200 focus:outline-none focus:border-amber-400/80 transition-colors duration-150"
             >
-              <option value="none">
-                Sem Legenda (Vídeo 100% Limpo Pixar)
-              </option>
-              <option value="retention_pop">
-                🔥 Retenção Infantil Pop (Salto + Cores + Emojis)
-              </option>
-              <option value="karaoke_gold">
-                Legenda Karaokê (Destaque Amarelo)
-              </option>
-              <option value="big_kids">Legenda Grande Infantil</option>
-              <option value="cinema_clean">Legenda Clássica Limpa</option>
+              {SUBTITLE_STYLE_OPTIONS.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}
+                </option>
+              ))}
             </select>
           </div>
 
           <div>
             <div className="flex items-center justify-between mb-1">
               <label className="block text-slate-400">
-                Pool de Música Instrumental (7 Trilhas):
+                Pool de Música Instrumental (14 Trilhas):
               </label>
               {postConfig.bgMusicMood !== "none" && (
                 <button
@@ -2595,37 +2630,17 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
               }}
               className="w-full px-3 py-2 bg-slate-950/90 border border-white/[0.08] rounded-xl text-slate-200 focus:outline-none focus:border-amber-400/80 transition-colors duration-150"
             >
-              <option value="auto_smart">
-                🎵 Automático Inteligente por Tema (Único p/ Vídeo)
-              </option>
-              <option value="gentle_lullaby">
-                Caixinha de Música & Ninar Suave
-              </option>
-              <option value="joyful_adventure">
-                Aventura Infantil Alegre & Saltitante
-              </option>
-              <option value="miracle_strings">
-                Cordas Celestiais de Milagre
-              </option>
-              <option value="celestial_harp">
-                Harpa Dourada dos Anjinhos
-              </option>
-              <option value="heroic_victory">
-                Coragem & Vitória dos Pequenos Heróis
-              </option>
-              <option value="shepherd_flute">
-                Flauta Pastoril do Campo (Davi / Natureza)
-              </option>
-              <option value="water_wonder">
-                Ondas Mágicas & Milagres no Mar
-              </option>
-              <option value="none">Sem Música (Apenas Voz)</option>
+              {MUSIC_MOOD_OPTIONS.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}
+                </option>
+              ))}
             </select>
           </div>
 
           <div>
             <label className="block text-slate-400 mb-1">
-              Estilo de Partículas Mágicas:
+              Estilo de Partículas Mágicas (8 Opções):
             </label>
             <select
               value={
@@ -2643,25 +2658,17 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
               }}
               className="w-full px-3 py-2 bg-slate-950/90 border border-white/[0.08] rounded-xl text-slate-200 focus:outline-none focus:border-amber-400/80 transition-colors duration-150"
             >
-              <option value="auto_context">
-                ✨ Automático por Cena (Estrelas / Luz / Confete)
-              </option>
-              <option value="gold_stars">
-                ⭐ Estrelas Douradas Cintilantes
-              </option>
-              <option value="celestial_glow">
-                💠 Orbes Celestiais (Água / Céu / Milagre)
-              </option>
-              <option value="joyful_confetti">
-                🎉 Brilhos Coloridos de Festa
-              </option>
-              <option value="off">Sem Partículas</option>
+              {PARTICLE_STYLE_OPTIONS.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}
+                </option>
+              ))}
             </select>
           </div>
 
           <div>
             <label className="block text-slate-400 mb-1">
-              Transição Dinâmica entre Takes:
+              Transição Dinâmica entre Takes (6 Opções):
             </label>
             <select
               value={postConfig.transitionStyle || "magic_flash"}
@@ -2673,13 +2680,11 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
               }
               className="w-full px-3 py-2 bg-slate-950/90 border border-white/[0.08] rounded-xl text-slate-200 focus:outline-none focus:border-amber-400/80 transition-colors duration-150"
             >
-              <option value="magic_flash">
-                ✨ Clarão Mágico Dourado (Pixar)
-              </option>
-              <option value="circle_iris">
-                ⭕ Íris Circular de Desenho Animado
-              </option>
-              <option value="smooth_fade">Suavização Clássica</option>
+              {TRANSITION_STYLE_OPTIONS.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}
+                </option>
+              ))}
             </select>
           </div>
 

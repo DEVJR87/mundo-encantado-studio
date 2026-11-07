@@ -10,34 +10,57 @@ export type ParticleStyleType =
   | "gold_stars"
   | "celestial_glow"
   | "joyful_confetti"
+  | "divine_dust"
+  | "glowing_hearts"
+  | "ocean_bubbles"
+  | "musical_notes"
+  | "blessing_rain"
   | "off";
 
 export type TransitionStyleType =
   | "magic_flash"
   | "circle_iris"
-  | "smooth_fade";
+  | "smooth_fade"
+  | "starlight_curtain"
+  | "zoom_punch"
+  | "celestial_glow_fade";
+
+export type SubtitleStyleType =
+  | "none"
+  | "retention_pop"
+  | "big_kids"
+  | "neon_sky_badge"
+  | "emerald_kids_badge"
+  | "parchment_gold"
+  | "shorts_impact_3d"
+  | "karaoke_gold"
+  | "cinema_clean";
+
+export type MusicMoodType =
+  | "auto_smart"
+  | "gentle_lullaby"
+  | "joyful_adventure"
+  | "miracle_strings"
+  | "celestial_harp"
+  | "heroic_victory"
+  | "shepherd_flute"
+  | "water_wonder"
+  | "jericho_trumpets"
+  | "eden_garden"
+  | "ancient_desert"
+  | "jesus_piano"
+  | "kids_celebration"
+  | "bethlehem_stars"
+  | "little_hero"
+  | "none";
 
 export interface PostProductionConfig {
-  subtitleStyle:
-    | "none"
-    | "retention_pop"
-    | "karaoke_gold"
-    | "cinema_clean"
-    | "big_kids";
+  subtitleStyle: SubtitleStyleType;
   magicParticles: boolean;
   particleStyle?: ParticleStyleType;
   transitionStyle?: TransitionStyleType;
   colorGrading: "pixar_warm" | "vibrant_pop" | "soft_dream";
-  bgMusicMood:
-    | "auto_smart"
-    | "gentle_lullaby"
-    | "joyful_adventure"
-    | "miracle_strings"
-    | "celestial_harp"
-    | "heroic_victory"
-    | "shepherd_flute"
-    | "water_wonder"
-    | "none";
+  bgMusicMood: MusicMoodType;
   cameraMotion: "dynamic_3d" | "gentle_float";
   variationSeed?: number;
 }

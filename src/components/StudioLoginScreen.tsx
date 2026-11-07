@@ -160,16 +160,25 @@ export const StudioLoginScreen: React.FC<StudioLoginScreenProps> = ({
           <div className="relative flex py-1 items-center">
             <div className="flex-grow border-t border-white/[0.08]"></div>
             <span className="shrink mx-3 text-[11px] font-mono text-slate-500 uppercase">
-              ou conectar direto com google
+              proteção de créditos do servidor ativa
             </span>
             <div className="flex-grow border-t border-white/[0.08]"></div>
           </div>
 
-          {/* Option 2: Google OAuth + YouTube Channel Login */}
+          {/* Option 2: Google OAuth + YouTube Channel Login (Requires Studio Password first) */}
           <div className="space-y-3">
             <button
               type="button"
-              onClick={onLoginWithGoogleYouTube}
+              onClick={() => {
+                if (studioPasscode !== expectedPassword) {
+                  setLocalError(
+                    "Por segurança dos seus créditos, digite primeiro a Senha de Acesso do Estúdio acima antes de entrar ou conectar o YouTube."
+                  );
+                  return;
+                }
+                setLocalError(null);
+                onLoginWithGoogleYouTube();
+              }}
               disabled={isConnectingGoogle}
               className="w-full flex items-center justify-center gap-3 px-4 py-3 bg-slate-800/90 hover:bg-slate-700/90 text-slate-100 font-semibold text-xs rounded-xl border border-white/[0.09] transition-all duration-150 active:scale-[0.98] cursor-pointer disabled:opacity-50"
             >
@@ -181,12 +190,12 @@ export const StudioLoginScreen: React.FC<StudioLoginScreenProps> = ({
               ) : (
                 <>
                   <Youtube className="w-4 h-4 text-rose-500" />
-                  <span>Entrar com Google & Conectar Canal do YouTube</span>
+                  <span>Entrar com Senha + Conectar Canal do YouTube</span>
                 </>
               )}
             </button>
             <p className="text-[11px] text-slate-400 text-center">
-              Você pode escolher a conta do seu canal (ex: startsrole@gmail.com) na janela do Google.
+              Acesso blindado por senha: nenhum visitante externo consegue entrar ou consumir as chaves do seu servidor sem a sua Senha de Admin.
             </p>
           </div>
         </div>

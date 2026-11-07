@@ -246,10 +246,6 @@ export default function App() {
     const unsubscribe = initYouTubeAuth(
       async (_user, token) => {
         setYoutubeToken(token);
-        setStudioUnlocked(true);
-        try {
-          localStorage.setItem("youstory_studio_unlocked", "true");
-        } catch {}
         const ch = await fetchConnectedYouTubeChannel(token);
         if (ch) setChannelInfo(ch);
       },
@@ -609,7 +605,12 @@ export default function App() {
         }),
       });
       const result = await response.json();
-      if (result.success && Array.isArray(result.ideas)) {
+      if (!response.ok || !result.success) {
+        throw new Error(
+          result.error || "Erro ao buscar sugestões virais. Tente novamente."
+        );
+      }
+      if (Array.isArray(result.ideas)) {
         setViralIdeas(result.ideas);
         const newThemes = result.ideas.flatMap((i: any) => [
           i.tema,
@@ -619,8 +620,10 @@ export default function App() {
           Array.from(new Set([...prev, ...newThemes])).slice(-50)
         );
       }
-    } catch {
-      setGenerationError("Erro ao buscar sugestões virais. Tente novamente.");
+    } catch (err: any) {
+      setGenerationError(
+        err?.message || "Erro ao buscar sugestões virais. Tente novamente."
+      );
     } finally {
       setIsLoadingIdeas(false);
     }
