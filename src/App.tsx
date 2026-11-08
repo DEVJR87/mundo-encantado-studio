@@ -42,7 +42,9 @@ import {
   CustomModelConfig,
   DEFAULT_MODELS_CONFIG,
   loadCustomModelsConfig,
+  ModelSpeechStyle,
   saveCustomModelsConfig,
+  SPEECH_STYLE_OPTIONS,
 } from "./services/modelConfigStorage";
 import {
   extractYouTubeVideoId,
@@ -171,6 +173,26 @@ export default function App() {
   // Generator Inputs
   const [selectedModelo, setSelectedModelo] = useState<ModelNumber>(5);
   const [temaInput, setTemaInput] = useState<string>("");
+  const [estiloNarracao, setEstiloNarracao] = useState<
+    ModelSpeechStyle | "auto_modelo"
+  >("auto_modelo");
+  const [youtubeReferenceUrl, setYoutubeReferenceUrl] = useState<string>("");
+  const [isAnalyzingYoutubeRef, setIsAnalyzingYoutubeRef] =
+    useState<boolean>(false);
+  const [youtubeRefAnalysis, setYoutubeRefAnalysis] = useState<{
+    videoId: string;
+    url: string;
+    title: string;
+    authorName: string;
+    thumbnailUrl: string;
+    isShorts: boolean;
+    tema_sugerido_ptbr: string;
+    estilo_narracao_sugerido: ModelSpeechStyle;
+    modelo_sugerido: number;
+    proporcao_sugerida: string;
+    formula_viral_resumo: string;
+    instrucao_clonagem_estilo: string;
+  } | null>(null);
   const [modoVozModelo1, setModoVozModelo1] = useState<string>(
     "Modo C (100% Diálogo)"
   );
@@ -665,13 +687,62 @@ export default function App() {
     }
   };
 
+  const handleAnalyzeYoutubeReference = async () => {
+    const cleanUrl = youtubeReferenceUrl.trim();
+    if (!cleanUrl) {
+      setGenerationError(
+        "Cole um link de vídeo ou Short do YouTube no campo de referência antes de analisar."
+      );
+      return;
+    }
+    setIsAnalyzingYoutubeRef(true);
+    setGenerationError(null);
+    try {
+      const response = await fetch("/api/youstory/analyze-youtube-reference", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          youtubeUrl: cleanUrl,
+          temaOpcional: temaInput.trim(),
+        }),
+      });
+      const result = await parseApiJsonResponse(response);
+      if (!response.ok || !result.success || !result.reference) {
+        inspectResultForCreditAlert(response.status, result);
+        throw new Error(
+          result.error || "Não foi possível analisar o link do YouTube."
+        );
+      }
+      setCreditAlertMsg(null);
+      const ref = result.reference;
+      setYoutubeRefAnalysis(ref);
+      if (!temaInput.trim() && ref.tema_sugerido_ptbr) {
+        setTemaInput(ref.tema_sugerido_ptbr);
+      }
+      if (
+        ref.estilo_narracao_sugerido &&
+        SPEECH_STYLE_OPTIONS.some((s) => s.id === ref.estilo_narracao_sugerido)
+      ) {
+        setEstiloNarracao(ref.estilo_narracao_sugerido);
+      }
+    } catch (err: any) {
+      const msg =
+        err?.message || "Erro ao analisar o link de referência do YouTube.";
+      inspectResultForCreditAlert(0, { error: msg });
+      setGenerationError(msg);
+    } finally {
+      setIsAnalyzingYoutubeRef(false);
+    }
+  };
+
   // 1-Click Autonomous Pipeline
   const handleGenerateProduction = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanTema = temaInput.trim();
-    if (!cleanTema) {
+    const cleanYtUrl = youtubeReferenceUrl.trim();
+    if (!cleanTema && !cleanYtUrl) {
       setGenerationError(
-        "Por favor, digite o Tema da História no campo acima ou clique em 'Sugerir Ideias Virais (Agente 1)' para escolher uma ideia antes de criar o roteiro."
+        "Por favor, digite o Tema da História, cole um Link de Referência do YouTube ou clique em 'Sugerir Ideias Virais (Agente 1)' antes de criar o roteiro."
       );
       return;
     }
@@ -692,14 +763,12 @@ export default function App() {
         body: JSON.stringify({
           tema: cleanTema,
           modelo: selectedModelo,
+          estiloNarracao,
           modoVoz: modoVozModelo1,
           opcaoModelo5,
-          customModelConfig:
-            activeCfg?.isCustomized ||
-            activeCfg?.isCustomCreated ||
-            selectedModelo > 5
-              ? activeCfg
-              : undefined,
+          youtubeReferenceUrl: cleanYtUrl || undefined,
+          youtubeReferenceAnalysis: cleanYtUrl ? youtubeRefAnalysis : undefined,
+          customModelConfig: activeCfg,
         }),
       });
 
@@ -714,12 +783,18 @@ export default function App() {
       setCreditAlertMsg(null);
 
       const d = result.data;
+      const resolvedTema = String(
+        result.resolvedTema || cleanTema || d?.seo?.titulos?.[0] || "Mundo Encantado"
+      ).trim();
+      if (!cleanTema && resolvedTema) {
+        setTemaInput(resolvedTema);
+      }
       const targetProporcao: "16:9" | "9:16" =
         d.proporcao === "9:16" ? "9:16" : "16:9";
 
       // Generate the real 3D Pixar Thumbnail FIRST so the new project NEVER uses another video's cover!
       let initialThumbUrl = buildStoryPlaceholderThumbnail(
-        cleanTema,
+        resolvedTema,
         targetProporcao
       );
       if (autoGenerateThumbnail && d.thumbnail?.prompt_en) {
@@ -733,7 +808,7 @@ export default function App() {
               aspectRatio: d.thumbnail.aspect_ratio || targetProporcao,
               isThumbnail: true,
               coverTitlePtbr: d.thumbnail.titulo_capa_ptbr,
-              tema: cleanTema,
+              tema: resolvedTema,
             }),
           });
           const thumbJson = await parseApiJsonResponse(thumbResp);
@@ -743,14 +818,23 @@ export default function App() {
         } catch {}
       }
 
+      const activeSpeechOption = SPEECH_STYLE_OPTIONS.find(
+        (opt) =>
+          opt.id ===
+          (estiloNarracao === "auto_modelo"
+            ? result.effectiveSpeechStyle || activeCfg?.estiloFala
+            : estiloNarracao)
+      );
+
       const newProd: YouStoryProduction = {
         id: `youstory-${Date.now()}`,
-        tema: cleanTema,
-        titulo_interno: d.seo?.titulos?.[0] || cleanTema,
+        tema: resolvedTema,
+        titulo_interno: d.seo?.titulos?.[0] || resolvedTema,
         modelo: (d.modelo as ModelNumber) || selectedModelo,
         proporcao: targetProporcao,
         modo_voz_escolhido:
-          selectedModelo === 5 ? opcaoModelo5 : modoVozModelo1,
+          activeSpeechOption?.shortLabel ||
+          (selectedModelo === 5 ? opcaoModelo5 : modoVozModelo1),
         createdAt: "Agora · Em Revisão",
         status_revisao: "Aguardando Revisão",
         postProduction: DEFAULT_POST_PRODUCTION,
@@ -758,7 +842,7 @@ export default function App() {
         personagens: d.personagens || [],
         takes: d.takes || [],
         seo: d.seo || {
-          titulos: [cleanTema],
+          titulos: [resolvedTema],
           descricao: "",
           tags: [],
           hashtags: [],
@@ -1549,7 +1633,7 @@ export default function App() {
 
             <form onSubmit={handleGenerateProduction} className="space-y-4">
               <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
-                <div className="md:col-span-7">
+                <div className="md:col-span-6">
                   <label className="block text-xs font-medium text-slate-300 mb-1.5">
                     Tema da História (em PT-BR):
                   </label>
@@ -1557,53 +1641,174 @@ export default function App() {
                     type="text"
                     value={temaInput}
                     onChange={(e) => setTemaInput(e.target.value)}
-                    placeholder="Ex: Jesus andou nas águas / A Arca de Noé / Daniel na Cova dos Leões..."
+                    placeholder="Ex: Jesus andou nas águas / A Arca de Noé / (ou deixe em branco ao usar Link do YouTube)..."
                     className="w-full px-3.5 py-2.5 text-sm bg-slate-950/90 border border-white/[0.09] rounded-xl text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-400/80 focus:ring-2 focus:ring-amber-400/20 transition-all duration-150"
                   />
                 </div>
 
-                <div className="md:col-span-5">
-                  {selectedModelo === 5 ? (
-                    <>
-                      <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                        Estilo de Fala (Modelo 5):
-                      </label>
-                      <select
-                        value={opcaoModelo5}
-                        onChange={(e) => setOpcaoModelo5(e.target.value)}
-                        className="w-full px-3.5 py-2.5 text-sm bg-slate-950/90 border border-white/[0.09] rounded-xl text-slate-100 focus:outline-none focus:border-amber-400/80 focus:ring-2 focus:ring-amber-400/20 transition-all duration-150"
-                      >
-                        <option value="Opção 2 (Em Primeira Pessoa / Lip-Sync)">
-                          Opção 2 — Personagem Falando (Lip-Sync)
-                        </option>
-                        <option value="Opção 1 (Em Narração / Voice-over)">
-                          Opção 1 — Narração em Off (Voice-Over)
-                        </option>
-                      </select>
-                    </>
-                  ) : (
-                    <>
-                      <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                        Estilo de Fala:
-                      </label>
-                      <select
-                        value={modoVozModelo1}
-                        onChange={(e) => setModoVozModelo1(e.target.value)}
-                        className="w-full px-3.5 py-2.5 text-sm bg-slate-950/90 border border-white/[0.09] rounded-xl text-slate-100 focus:outline-none focus:border-amber-400/80 focus:ring-2 focus:ring-amber-400/20 transition-all duration-150"
-                      >
-                        <option value="Modo C (100% Diálogo)">
-                          Modo C — 100% Diálogo (Personagens Falam)
-                        </option>
-                        <option value="Modo B (Misto)">
-                          Modo B — Misto (Narração + Diálogo)
-                        </option>
-                        <option value="Modo A (Narrador / Voice-over)">
-                          Modo A — Narrador (Voice-Over)
-                        </option>
-                      </select>
-                    </>
-                  )}
+                <div className="md:col-span-6">
+                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                    Tipo de Narração / Estilo de Fala (Para Qualquer Modelo):
+                  </label>
+                  <select
+                    value={estiloNarracao}
+                    onChange={(e) =>
+                      setEstiloNarracao(
+                        e.target.value as ModelSpeechStyle | "auto_modelo"
+                      )
+                    }
+                    className="w-full px-3.5 py-2.5 text-sm bg-slate-950/90 border border-white/[0.09] rounded-xl text-slate-100 focus:outline-none focus:border-amber-400/80 focus:ring-2 focus:ring-amber-400/20 transition-all duration-150"
+                  >
+                    <option value="auto_modelo">
+                      ✨ Padrão do Modelo {selectedModelo} (
+                      {SPEECH_STYLE_OPTIONS.find(
+                        (s) =>
+                          s.id ===
+                          (modelsConfig[selectedModelo]?.estiloFala ||
+                            "lip_sync_1a_pessoa")
+                      )?.shortLabel || "Automático"}
+                      )
+                    </option>
+                    {SPEECH_STYLE_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="text-[11px] text-slate-400 mt-1 leading-snug">
+                    {
+                      SPEECH_STYLE_OPTIONS.find(
+                        (s) =>
+                          s.id ===
+                          (estiloNarracao === "auto_modelo"
+                            ? modelsConfig[selectedModelo]?.estiloFala ||
+                              "lip_sync_1a_pessoa"
+                            : estiloNarracao)
+                      )?.description
+                    }
+                  </p>
                 </div>
+              </div>
+
+              {/* YouTube Reference Video / Model Link Box */}
+              <div className="p-3.5 rounded-xl bg-slate-950/75 border border-white/[0.08] space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-xs font-semibold text-amber-300 flex items-center gap-1.5">
+                    <Youtube className="w-4 h-4 text-rose-500 shrink-0" />
+                    <span>
+                      Inspirar em Link de Vídeo / Short do YouTube (Usar como Modelo de Estilo & Ritmo — Opcional):
+                    </span>
+                  </label>
+                  <span className="text-[11px] text-slate-400 font-mono">
+                    Engenharia Reversa Criativa · 100% Original
+                  </span>
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="url"
+                    value={youtubeReferenceUrl}
+                    onChange={(e) => {
+                      setYoutubeReferenceUrl(e.target.value);
+                      if (!e.target.value.trim()) {
+                        setYoutubeRefAnalysis(null);
+                      }
+                    }}
+                    placeholder="Cole aqui o link de qualquer vídeo ou Short do YouTube (ex: https://www.youtube.com/watch?v=... ou /shorts/...)"
+                    className="flex-1 px-3.5 py-2 text-xs bg-slate-900/95 border border-white/[0.09] rounded-xl text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-400/80 focus:ring-2 focus:ring-amber-400/20 transition-all duration-150"
+                  />
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleAnalyzeYoutubeReference}
+                      disabled={
+                        isAnalyzingYoutubeRef || !youtubeReferenceUrl.trim()
+                      }
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-amber-300 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 rounded-xl transition-all duration-150 active:scale-[0.98] disabled:opacity-45 cursor-pointer whitespace-nowrap"
+                    >
+                      {isAnalyzingYoutubeRef ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span>Analisando Vídeo...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Wand2 className="w-3.5 h-3.5" />
+                          <span>Analisar Vídeo Modelo</span>
+                        </>
+                      )}
+                    </button>
+
+                    {youtubeReferenceUrl.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setYoutubeReferenceUrl("");
+                          setYoutubeRefAnalysis(null);
+                        }}
+                        className="px-2.5 py-2 text-xs text-slate-400 hover:text-rose-300 bg-slate-900 border border-white/[0.08] rounded-xl cursor-pointer"
+                      >
+                        Limpar
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {youtubeRefAnalysis && (
+                  <div className="p-3 rounded-xl bg-slate-900/95 border border-emerald-500/35 flex flex-col sm:flex-row items-start gap-3 text-xs">
+                    {youtubeRefAnalysis.thumbnailUrl && (
+                      <img
+                        src={youtubeRefAnalysis.thumbnailUrl}
+                        alt={youtubeRefAnalysis.title}
+                        className="w-28 h-16 object-cover rounded-lg border border-white/[0.1] shrink-0"
+                      />
+                    )}
+                    <div className="flex-1 min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-mono text-[10px] font-bold">
+                          ✓ FÓRMULA DO VÍDEO DETECTADA
+                        </span>
+                        <span className="text-[11px] text-slate-400 truncate">
+                          Canal: {youtubeRefAnalysis.authorName}
+                        </span>
+                      </div>
+                      <p className="font-bold text-slate-100 truncate">
+                        Ref: {youtubeRefAnalysis.title}
+                      </p>
+                      <p className="text-[11px] text-slate-300 leading-relaxed">
+                        {youtubeRefAnalysis.formula_viral_resumo}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setTemaInput(youtubeRefAnalysis.tema_sugerido_ptbr)
+                          }
+                          className="px-2.5 py-1 rounded-lg bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/40 text-amber-300 text-[11px] font-medium cursor-pointer"
+                        >
+                          Usar Tema Sugerido: “
+                          {youtubeRefAnalysis.tema_sugerido_ptbr}”
+                        </button>
+                        {youtubeRefAnalysis.modelo_sugerido >= 1 &&
+                          youtubeRefAnalysis.modelo_sugerido <= 5 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSelectedModelo(
+                                  youtubeRefAnalysis.modelo_sugerido as ModelNumber
+                                )
+                              }
+                              className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-white/[0.1] text-slate-200 text-[11px] font-mono cursor-pointer"
+                            >
+                              Aplicar Modelo {youtubeRefAnalysis.modelo_sugerido}{" "}
+                              ({youtubeRefAnalysis.proporcao_sugerida})
+                            </button>
+                          )}
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-4 pt-1">

@@ -108,9 +108,14 @@ export function trackApiResponseCost(
   } else if (lowerUrl.includes("/api/youstory/generate")) {
     costEur = 0.003;
     opName = "Roteiro & Pacote Completo";
-  } else if (lowerUrl.includes("/api/youstory/ideas")) {
+  } else if (
+    lowerUrl.includes("/api/youstory/ideas") ||
+    lowerUrl.includes("/api/youstory/analyze-youtube-reference")
+  ) {
     costEur = 0.0015;
-    opName = "6 Ideias Virais (Agente 1)";
+    opName = lowerUrl.includes("analyze-youtube")
+      ? "Análise de Link YouTube"
+      : "6 Ideias Virais (Agente 1)";
   } else if (
     lowerUrl.includes("/api/youstory/ai-edit") ||
     lowerUrl.includes("/api/youstory/regenerate-seo")

@@ -1,9 +1,62 @@
 import { AspectRatioType, ModelNumber } from "../data/initialProjects";
 
 export type ModelSpeechStyle =
-  | "lip_sync_1a_pessoa"
+  | "narracao_100_pura"
   | "voice_over_narrador"
-  | "dialogo_misto";
+  | "narracao_oracao_suave"
+  | "lip_sync_1a_pessoa"
+  | "dialogo_misto"
+  | "dialogo_100_personagens";
+
+export const SPEECH_STYLE_OPTIONS: Array<{
+  id: ModelSpeechStyle;
+  label: string;
+  shortLabel: string;
+  description: string;
+}> = [
+  {
+    id: "narracao_100_pura",
+    label: "📖 100% Apenas Narração (Contador de Histórias do Início ao Fim)",
+    shortLabel: "100% Apenas Narração",
+    description:
+      "Do Take 01 até ao último take, apenas a voz do Narrador conta a história em off (voice_over). Nenhum personagem abre a boca para falar em cena ('no speaking').",
+  },
+  {
+    id: "voice_over_narrador",
+    label: "🎙️ Narração da História em Off + Mascote na Abertura/Final",
+    shortLabel: "Narração + Mascote",
+    description:
+      "O Mascote apresenta no Take 01 e despede no final (lip_sync), e todos os takes da história no meio são apenas narrados em off (voice_over).",
+  },
+  {
+    id: "narracao_oracao_suave",
+    label: "🙏 Narração Poética & Oração Guiada (Devocional em Off)",
+    shortLabel: "Narração & Oração",
+    description:
+      "Narração serena, acolhedora e poética em off conduzindo uma história de fé ou oração infantil sobre cenas iluminadas.",
+  },
+  {
+    id: "lip_sync_1a_pessoa",
+    label: "🗣️ 1ª Pessoa (Personagem Conta a Própria História / Lip-Sync)",
+    shortLabel: "1ª Pessoa (Lip-Sync)",
+    description:
+      "O próprio personagem bíblico olha nos olhos da câmara ('Eu sou...') e relata a sua aventura em 1ª pessoa.",
+  },
+  {
+    id: "dialogo_misto",
+    label: "🎬 Misto Cinematográfico (Narrador em Off + Falas dos Personagens)",
+    shortLabel: "Misto (Narrador + Diálogo)",
+    description:
+      "Alterna takes narrados em off (voice_over) para situar a história com takes onde os personagens falam nos momentos decisivos (lip_sync).",
+  },
+  {
+    id: "dialogo_100_personagens",
+    label: "🎭 100% Diálogo Vivo (Personagens Falam em Todos os Takes)",
+    shortLabel: "100% Diálogo Vivo",
+    description:
+      "Todos os takes são conduzidos pelas falas diretas e expressivas dos próprios personagens em cena (lip_sync).",
+  },
+];
 
 export interface CustomModelConfig {
   id: ModelNumber;
@@ -19,6 +72,26 @@ export interface CustomModelConfig {
 
 const STORAGE_KEY = "youstory_custom_models_config_v1";
 
+export function describeSpeechStyleInstruction(
+  estiloFala: ModelSpeechStyle
+): string {
+  switch (estiloFala) {
+    case "narracao_100_pura":
+      return "100% APENAS NARRAÇÃO DO INÍCIO AO FIM (voice_over puro em TODOS os takes, do Take 01 ao Último Take): A história inteira é contada exclusivamente pela voz de um Narrador Contador de Histórias ('personagem_voz': 'Narrador Contador de Histórias', 'tipo_audio': 'voice_over'). Em NENHUM take os personagens abrem a boca para falar ('no speaking, expressive facial reactions and cinematic 3D action'). Mesmo no Take 01 e no Último Take, o Mascote e os personagens apenas sorriem, acenam ou apontam para os botões 3D enquanto o Narrador faz toda a locução em off.";
+    case "voice_over_narrador":
+      return "Narração em Off nos Takes Centrais (voice_over): Nos takes do meio (Take 02 até o Penúltimo Take), os personagens NÃO falam ('no speaking, expressive facial reactions'), 'tipo_audio' = 'voice_over', e a história é contada por um Narrador em off. No Take 01 e no Último Take, o Mascote Oficial fala diretamente para a câmara ('lip_sync').";
+    case "narracao_oracao_suave":
+      return "Narração Devocional & Oração Guiada em Off (voice_over): Narração serena, doce e acolhedora em off conduzindo a criança pela história e por uma oração especial ao Papai do Céu, com os personagens em expressões serenas sem falar ('no speaking, peaceful and emotional expressions').";
+    case "lip_sync_1a_pessoa":
+      return "Fala em 1ª Pessoa (lip_sync): O próprio personagem bíblico olha diretamente para a câmara ('Eu sou...') e relata em 1ª pessoa o que viveu ('saying in Brazilian Portuguese (PT-BR): \"...\"', 'tipo_audio': 'lip_sync').";
+    case "dialogo_100_personagens":
+      return "100% Diálogo Vivo dos Personagens (lip_sync): Todos os takes são conduzidos pelas falas diretas dos personagens em cena ('saying in Brazilian Portuguese (PT-BR): \"...\"', 'tipo_audio': 'lip_sync').";
+    case "dialogo_misto":
+    default:
+      return "Diálogo Misto Cinematográfico: Combina narração em off situando a cena ('voice_over') com falas diretas emocionantes dos personagens nos momentos principais ('lip_sync').";
+  }
+}
+
 export function buildDefaultGemCompetencia(
   id: number,
   nome: string,
@@ -29,12 +102,8 @@ export function buildDefaultGemCompetencia(
 ): string {
   const totalSec = takesCount * 8;
   const penultimateTake = Math.max(2, takesCount - 1);
-  const falaDesc =
-    estiloFala === "lip_sync_1a_pessoa"
-      ? "Fala em 1ª pessoa (lip_sync): o próprio personagem bíblico olha diretamente para a câmara e relata o acontecimento em PT-BR."
-      : estiloFala === "voice_over_narrador"
-      ? "Narração em Off (voice_over): nos takes centrais os personagens agem com muita emoção sem falar ('no speaking, expressive facial reactions') enquanto a voz narradora conta a história (exceto Take 01 e Último Take onde o Mascote fala em lip_sync)."
-      : "Diálogo / Misto: combina falas diretas emocionantes dos personagens (lip_sync) com ação cinematográfica 3D.";
+  const falaDesc = describeSpeechStyleInstruction(estiloFala);
+  const isPureNarration = estiloFala === "narracao_100_pura";
 
   return `[COMPETÊNCIA GEM · ${nome.toUpperCase()}]
 1. IDENTIDADE E OBJETIVO DO MODELO:
@@ -43,9 +112,17 @@ export function buildDefaultGemCompetencia(
 - Direção de Voz: ${falaDesc}
 
 2. ESTRUTURA NARRATIVA OBRIGATÓRIA DOS TAKES:
-- TAKE 01 (00s-08s · Gancho de Alto CTR): O Mascote Oficial "Mundo Encantado" abre o vídeo falando diretamente para a câmara (lip_sync) com uma pergunta magnética ou revelação surpreendente que prende a criança nos primeiros 3 segundos.
+- TAKE 01 (00s-08s · Gancho de Alto CTR): ${
+    isPureNarration
+      ? "O Narrador Contador de Histórias abre em off (voice_over) com um gancho fascinante enquanto o Mascote Oficial e o cenário principal surgem em ação 3D sem falar ('no speaking')."
+      : "O Mascote Oficial 'Mundo Encantado' abre o vídeo falando diretamente para a câmara (lip_sync) com uma pergunta magnética ou revelação surpreendente que prende a criança nos primeiros 3 segundos."
+  }
 - TAKES CENTRAIS (Take 02 até Take 0${penultimateTake}): Desenvolva a história COMPLETA com início, clímax visual emocionante e lição moral/espiritual clara no Take 0${penultimateTake}. Nunca corte a história a meio.
-- TAKE 0${takesCount} (${penultimateTake * 8}s-${totalSec}s · Chamada Final + Botões 3D): O Mascote Oficial aparece ao lado do personagem principal da história sorrindo e apontando para os botões 3D flutuantes de LIKE (azul) e INSCREVER-SE (vermelho com sininho dourado), convidando a criança a deixar o like e inscrever-se.
+- TAKE 0${takesCount} (${penultimateTake * 8}s-${totalSec}s · Chamada Final + Botões 3D): O Mascote Oficial aparece ao lado do personagem principal da história sorrindo e apontando para os botões 3D flutuantes de LIKE (azul) e INSCREVER-SE (vermelho com sininho dourado), ${
+    isPureNarration
+      ? "enquanto o Narrador em off (voice_over, 'no speaking') convida carinhosamente a criança a deixar o like e inscrever-se."
+      : "convidando a criança a deixar o like e inscrever-se (lip_sync)."
+  }
 
 3. REGRAS VISUAIS 3D PIXAR & CONSISTÊNCIA:
 - Estilo 3D Disney/Pixar cinematográfico, cores vibrantes, iluminação acolhedora e expressões faciais ricas.
@@ -184,12 +261,12 @@ export function loadCustomModelsConfig(): Record<
           item.proporcao === "16:9" || item.proporcao === "9:16"
             ? item.proporcao
             : base?.proporcao || "9:16";
-        const safeEstilo: ModelSpeechStyle =
-          item.estiloFala === "lip_sync_1a_pessoa" ||
-          item.estiloFala === "voice_over_narrador" ||
-          item.estiloFala === "dialogo_misto"
-            ? item.estiloFala
-            : base?.estiloFala || "lip_sync_1a_pessoa";
+        const validStyles = SPEECH_STYLE_OPTIONS.map((s) => s.id);
+        const safeEstilo: ModelSpeechStyle = validStyles.includes(
+          item.estiloFala
+        )
+          ? item.estiloFala
+          : base?.estiloFala || "lip_sync_1a_pessoa";
         const safeNome =
           String(item.nome || "").trim() ||
           base?.nome ||

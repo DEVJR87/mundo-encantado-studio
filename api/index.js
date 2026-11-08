@@ -1,4 +1,4 @@
-// Bundled Vercel Serverless Entrypoint (generated from server.ts)
+// server.ts
 import express from "express";
 import path2 from "path";
 import { GoogleGenAI, Type } from "@google/genai";
@@ -369,81 +369,302 @@ Para cada uma das 6 ideias in\xE9ditas, retorne:
     return res.status(formatted.status).json(formatted.body);
   }
 });
+function extractYouTubeInfo(rawUrl) {
+  const clean = String(rawUrl || "").trim();
+  const isShorts = /\/shorts\//i.test(clean);
+  const match = clean.match(
+    /(?:youtube\.com\/(?:watch\?.*v=|shorts\/|embed\/|v\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/
+  );
+  const videoId = match?.[1] || null;
+  const canonicalWatchUrl = videoId ? `https://www.youtube.com/watch?v=${videoId}` : clean;
+  return { videoId, isShorts, canonicalWatchUrl };
+}
+async function fetchYouTubeOembedMetadata(rawUrl) {
+  const { videoId, isShorts, canonicalWatchUrl } = extractYouTubeInfo(rawUrl);
+  let title = "";
+  let authorName = "";
+  let thumbnailUrl = videoId ? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` : "";
+  if (videoId) {
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 5e3);
+      const oembedResp = await fetch(
+        `https://www.youtube.com/oembed?url=${encodeURIComponent(
+          canonicalWatchUrl
+        )}&format=json`,
+        { signal: controller.signal }
+      );
+      clearTimeout(timeout);
+      if (oembedResp.ok) {
+        const meta = await oembedResp.json();
+        title = String(meta?.title || "").trim();
+        authorName = String(meta?.author_name || "").trim();
+        if (meta?.thumbnail_url) {
+          thumbnailUrl = String(meta.thumbnail_url);
+        }
+      }
+    } catch {
+    }
+  }
+  return {
+    videoId,
+    isShorts,
+    canonicalWatchUrl,
+    title,
+    authorName,
+    thumbnailUrl
+  };
+}
+function buildSpeechStyleDirective(effectiveStyle, tema, takesCount, totalSeconds) {
+  const penultimateTake = Math.max(2, takesCount - 1);
+  const isPureNarration = effectiveStyle === "narracao_100_pura";
+  if (effectiveStyle === "narracao_100_pura") {
+    return {
+      isPureNarration: true,
+      styleRuleText: "MODO ESCOLHIDO: \u{1F4D6} 100% APENAS NARRA\xC7\xC3O PURA (CONTADOR DE HIST\xD3RIAS DO IN\xCDCIO AO FIM \u2014 ZERO PERSONAGENS FALANDO EM CENA). Em TODOS os takes (do Take 01 at\xE9 ao \xDAltimo Take), defina obrigatoriamente 'tipo_audio': 'voice_over' e 'personagem_voz': 'Narrador Contador de Hist\xF3rias'. NENHUM personagem abre a boca para falar na tela: inclua sempre 'no speaking, expressive facial reactions and cinematic 3D action' nos prompts visuais em ingl\xEAs (PROIBIDO colocar 'saying in Brazilian Portuguese' no prompt_veo_en).",
+      take01RuleText: `- TAKE 01 (00s-08s | ABERTURA NARRADA): O Narrador Contador de Hist\xF3rias abre em off ('voice_over') com um gancho fascinante e envolvente sobre "${tema}", enquanto o Mascote Oficial e o cen\xE1rio principal aparecem em movimento 3D expressivo sem falar ('no speaking').`,
+      lastTakeRuleText: `- TAKE 0${takesCount} (${penultimateTake * 8}s-${totalSeconds}s | ENCERRAMENTO NARRADO + BOT\xD5ES 3D): O Mascote Oficial aparece lado a lado com o personagem principal da hist\xF3ria sorrindo, acenando e apontando para os bot\xF5es 3D de LIKE e INSCREVER-SE sem falar ('no speaking'), enquanto o Narrador Contador de Hist\xF3rias faz o convite carinhoso em off ('voice_over') para deixar o like e inscrever-se no canal.`,
+      closingPromptRuleText: `"...pointing cheerfully at a glowing 3D animated blue thumbs-up 'LIKE' button and a bright red 'INSCREVER-SE' subscribe button with a golden notification bell floating on screen, while [inserir descri\xE7\xE3o f\xEDsica completa do personagem principal da hist\xF3ria] stands next to him smiling and waving, no speaking, expressive joyful facial reactions"`
+    };
+  }
+  if (effectiveStyle === "narracao_oracao_suave") {
+    return {
+      isPureNarration: false,
+      styleRuleText: "MODO ESCOLHIDO: \u{1F64F} NARRA\xC7\xC3O PO\xC9TICA & ORA\xC7\xC3O GUIADA EM OFF ('voice_over'). Nos takes centrais (Take 02 at\xE9 o Pen\xFAltimo Take), os personagens N\xC3O falam ('no speaking, peaceful and emotional facial expressions'), 'tipo_audio' = 'voice_over', 'personagem_voz' = 'Narrador Contador de Hist\xF3rias', com locu\xE7\xE3o serena, acolhedora e devocional conduzindo a hist\xF3ria e a ora\xE7\xE3o infantil.",
+      take01RuleText: `- TAKE 01 (00s-08s | GANCHO ACOLHEDOR): O Mascote Oficial abre o v\xEDdeo acolhendo a crian\xE7a com carinho sobre "${tema}" (lip_sync).`,
+      lastTakeRuleText: `- TAKE 0${takesCount} (${penultimateTake * 8}s-${totalSeconds}s | CHAMADA FINAL CTA + BOT\xD5ES 3D): O Mascote Oficial aparece lado a lado com o personagem principal sorrindo e apontando para os bot\xF5es 3D de LIKE e INSCREVER-SE (lip_sync).`,
+      closingPromptRuleText: `"...pointing cheerfully at a glowing 3D animated blue thumbs-up 'LIKE' button and a bright red 'INSCREVER-SE' subscribe button with a golden notification bell floating on screen, while [inserir descri\xE7\xE3o f\xEDsica completa do personagem principal da hist\xF3ria] stands next to him smiling and waving, saying in Brazilian Portuguese (PT-BR): \\"[fala final em PT-BR pedindo para deixar o like e se inscrever no canal]\\""`
+    };
+  }
+  if (effectiveStyle === "voice_over_narrador") {
+    return {
+      isPureNarration: false,
+      styleRuleText: "MODO ESCOLHIDO: \u{1F399}\uFE0F NARRA\xC7\xC3O EM OFF DA HIST\xD3RIA + MASCOTE NA ABERTURA E FINAL. Nos takes centrais da hist\xF3ria (Take 02 at\xE9 o Pen\xFAltimo Take), os personagens N\xC3O falam ('no speaking, expressive facial reactions and cinematic 3D action'), 'tipo_audio' = 'voice_over', 'personagem_voz' = 'Narrador Contador de Hist\xF3rias', e a hist\xF3ria \xE9 contada integralmente por um Narrador em off. Apenas no Take 01 e no \xDAltimo Take o Mascote Oficial fala diretamente para a c\xE2mara ('lip_sync').",
+      take01RuleText: `- TAKE 01 (00s-08s | GANCHO DE ALTO CTR): O Mascote Oficial abre o v\xEDdeo com uma pergunta ou revela\xE7\xE3o magn\xE9tica sobre "${tema}" que prende a crian\xE7a nos primeiros 3 segundos (lip_sync).`,
+      lastTakeRuleText: `- TAKE 0${takesCount} (${penultimateTake * 8}s-${totalSeconds}s | CHAMADA FINAL CTA + BOT\xD5ES 3D): O Mascote Oficial aparece lado a lado com o personagem principal da hist\xF3ria sorrindo e apontando para os bot\xF5es 3D de LIKE e INSCREVER-SE, pedindo o like e a inscri\xE7\xE3o (lip_sync).`,
+      closingPromptRuleText: `"...pointing cheerfully at a glowing 3D animated blue thumbs-up 'LIKE' button and a bright red 'INSCREVER-SE' subscribe button with a golden notification bell floating on screen, while [inserir descri\xE7\xE3o f\xEDsica completa do personagem principal da hist\xF3ria] stands next to him smiling and waving, saying in Brazilian Portuguese (PT-BR): \\"[fala final em PT-BR pedindo para deixar o like e se inscrever no canal]\\""`
+    };
+  }
+  if (effectiveStyle === "lip_sync_1a_pessoa") {
+    return {
+      isPureNarration: false,
+      styleRuleText: `MODO ESCOLHIDO: \u{1F5E3}\uFE0F 1\xAA PESSOA (O PR\xD3PRIO PERSONAGEM CONTA A SUA HIST\xD3RIA / LIP-SYNC). Nos takes do meio (Take 02 at\xE9 o Pen\xFAltimo Take), o pr\xF3prio personagem b\xEDblico olha diretamente para a c\xE2mara em 1\xAA pessoa ('Eu sou...') e relata a sua aventura falando em PT-BR ('talking directly to camera, saying in Brazilian Portuguese (PT-BR): "..."', 'tipo_audio' = 'lip_sync').`,
+      take01RuleText: `- TAKE 01 (00s-08s | GANCHO DE ALTO CTR): O Mascote Oficial abre o v\xEDdeo apresentando o convidado b\xEDblico ou fazendo uma pergunta irresist\xEDvel sobre "${tema}" (lip_sync).`,
+      lastTakeRuleText: `- TAKE 0${takesCount} (${penultimateTake * 8}s-${totalSeconds}s | CHAMADA FINAL CTA + BOT\xD5ES 3D): O Mascote Oficial aparece lado a lado com o personagem principal da hist\xF3ria sorrindo e apontando para os bot\xF5es 3D de LIKE e INSCREVER-SE, pedindo o like e a inscri\xE7\xE3o (lip_sync).`,
+      closingPromptRuleText: `"...pointing cheerfully at a glowing 3D animated blue thumbs-up 'LIKE' button and a bright red 'INSCREVER-SE' subscribe button with a golden notification bell floating on screen, while [inserir descri\xE7\xE3o f\xEDsica completa do personagem principal da hist\xF3ria] stands next to him smiling and waving, saying in Brazilian Portuguese (PT-BR): \\"[fala final em PT-BR pedindo para deixar o like e se inscrever no canal]\\""`
+    };
+  }
+  if (effectiveStyle === "dialogo_100_personagens") {
+    return {
+      isPureNarration: false,
+      styleRuleText: `MODO ESCOLHIDO: \u{1F3AD} 100% DI\xC1LOGO VIVO DOS PERSONAGENS (LIP-SYNC EM TODOS OS TAKES). Todos os takes s\xE3o conduzidos pelas falas diretas e expressivas dos personagens da hist\xF3ria em cena ('saying in Brazilian Portuguese (PT-BR): "..."', 'tipo_audio' = 'lip_sync').`,
+      take01RuleText: `- TAKE 01 (00s-08s | GANCHO DE ALTO CTR): O Mascote Oficial abre o v\xEDdeo com uma pergunta ou revela\xE7\xE3o magn\xE9tica sobre "${tema}" que prende a crian\xE7a nos primeiros 3 segundos (lip_sync).`,
+      lastTakeRuleText: `- TAKE 0${takesCount} (${penultimateTake * 8}s-${totalSeconds}s | CHAMADA FINAL CTA + BOT\xD5ES 3D): O Mascote Oficial aparece lado a lado com o personagem principal da hist\xF3ria sorrindo e apontando para os bot\xF5es 3D de LIKE e INSCREVER-SE, pedindo o like e a inscri\xE7\xE3o (lip_sync).`,
+      closingPromptRuleText: `"...pointing cheerfully at a glowing 3D animated blue thumbs-up 'LIKE' button and a bright red 'INSCREVER-SE' subscribe button with a golden notification bell floating on screen, while [inserir descri\xE7\xE3o f\xEDsica completa do personagem principal da hist\xF3ria] stands next to him smiling and waving, saying in Brazilian Portuguese (PT-BR): \\"[fala final em PT-BR pedindo para deixar o like e se inscrever no canal]\\""`
+    };
+  }
+  return {
+    isPureNarration: false,
+    styleRuleText: "MODO ESCOLHIDO: \u{1F3AC} MISTO CINEMATOGR\xC1FICO (NARRADOR EM OFF + DI\xC1LOGO DOS PERSONAGENS). Combine takes narrados em off ('voice_over', 'no speaking') para situar a hist\xF3ria com takes onde os personagens falam diretamente nos momentos mais emocionantes ('lip_sync').",
+    take01RuleText: `- TAKE 01 (00s-08s | GANCHO DE ALTO CTR): O Mascote Oficial abre o v\xEDdeo com uma pergunta ou revela\xE7\xE3o magn\xE9tica sobre "${tema}" que prende a crian\xE7a nos primeiros 3 segundos (lip_sync).`,
+    lastTakeRuleText: `- TAKE 0${takesCount} (${penultimateTake * 8}s-${totalSeconds}s | CHAMADA FINAL CTA + BOT\xD5ES 3D): O Mascote Oficial aparece lado a lado com o personagem principal da hist\xF3ria sorrindo e apontando para os bot\xF5es 3D de LIKE e INSCREVER-SE, pedindo o like e a inscri\xE7\xE3o (lip_sync).`,
+    closingPromptRuleText: `"...pointing cheerfully at a glowing 3D animated blue thumbs-up 'LIKE' button and a bright red 'INSCREVER-SE' subscribe button with a golden notification bell floating on screen, while [inserir descri\xE7\xE3o f\xEDsica completa do personagem principal da hist\xF3ria] stands next to him smiling and waving, saying in Brazilian Portuguese (PT-BR): \\"[fala final em PT-BR pedindo para deixar o like e se inscrever no canal]\\""`
+  };
+}
+app.post("/api/youstory/analyze-youtube-reference", async (req, res) => {
+  try {
+    const { youtubeUrl, temaOpcional = "" } = req.body;
+    const cleanUrl = String(youtubeUrl || "").trim();
+    if (!cleanUrl) {
+      return res.status(400).json({
+        success: false,
+        error: "Cole um link v\xE1lido de v\xEDdeo ou Short do YouTube."
+      });
+    }
+    const meta = await fetchYouTubeOembedMetadata(cleanUrl);
+    if (!meta.videoId) {
+      return res.status(400).json({
+        success: false,
+        error: "N\xE3o foi poss\xEDvel identificar o ID do v\xEDdeo neste link do YouTube. Use um link como youtube.com/watch?v=... ou youtube.com/shorts/..."
+      });
+    }
+    const analysisSchema = {
+      type: Type.OBJECT,
+      properties: {
+        tema_sugerido_ptbr: { type: Type.STRING },
+        estilo_narracao_sugerido: {
+          type: Type.STRING,
+          description: "narracao_100_pura, voice_over_narrador, narracao_oracao_suave, lip_sync_1a_pessoa, dialogo_misto, ou dialogo_100_personagens"
+        },
+        modelo_sugerido: { type: Type.INTEGER },
+        proporcao_sugerida: { type: Type.STRING },
+        formula_viral_resumo: { type: Type.STRING },
+        instrucao_clonagem_estilo: { type: Type.STRING }
+      },
+      required: [
+        "tema_sugerido_ptbr",
+        "estilo_narracao_sugerido",
+        "modelo_sugerido",
+        "proporcao_sugerida",
+        "formula_viral_resumo",
+        "instrucao_clonagem_estilo"
+      ]
+    };
+    const promptText = `Voc\xEA \xE9 o Diretor Criativo do canal infantil crist\xE3o 3D Pixar "Mundo Encantado (YouStoryAI)" (p\xFAblico 2 a 8 anos, 100% PT-BR).
+Analise este v\xEDdeo de refer\xEAncia do YouTube:
+- Link: ${meta.canonicalWatchUrl} (${meta.isShorts ? "YouTube Shorts Vertical 9:16" : "V\xEDdeo YouTube"})
+- T\xEDtulo Original Detectado: "${meta.title || "V\xEDdeo de Refer\xEAncia YouTube"}"
+- Canal de Origem: "${meta.authorName || "Canal YouTube"}"
+${temaOpcional ? `- Tema solicitado pelo utilizador para aplicar esta f\xF3rmula: "${temaOpcional}"` : ""}
+
+Sua tarefa \xE9 fazer uma Engenharia Reversa Criativa (sem pl\xE1gio) para criarmos uma vers\xE3o 100% original e in\xE9dita no universo 3D Pixar do Mundo Encantado com a MESMA F\xD3RMULA DE RETEN\xC7\xC3O, RITMO E ESTILO NARRATIVO deste v\xEDdeo:
+1. "tema_sugerido_ptbr": Sugira um tema b\xEDblico/infantil irresist\xEDvel em PT-BR inspirado neste v\xEDdeo (ou adapte para "${temaOpcional}" se foi informado).
+2. "estilo_narracao_sugerido": Escolha entre "narracao_100_pura" (100% apenas narrador contando a hist\xF3ria), "voice_over_narrador" (narrador na hist\xF3ria + mascote), "narracao_oracao_suave" (ora\xE7\xE3o/devocional em off), "lip_sync_1a_pessoa" (personagem falando em 1\xAA pessoa), "dialogo_misto" ou "dialogo_100_personagens".
+3. "modelo_sugerido": 1 (Hist\xF3ria Completa 16:9), 2 (Vlog 1\xAA Pessoa 16:9), 3 (Ora\xE7\xE3o/F\xE9 16:9), 4 (Relato 1\xAA Pessoa Short 9:16) ou 5 (Curiosidade Express Short 9:16).
+4. "proporcao_sugerida": "${meta.isShorts ? "9:16" : "16:9"}".
+5. "formula_viral_resumo": Explique em 2 frases curtas (PT-BR) como funciona o gancho, o ritmo e o estilo de narra\xE7\xE3o deste v\xEDdeo.
+6. "instrucao_clonagem_estilo": Escreva diretrizes detalhadas para o nosso Roteirista replicar o ritmo, o tipo de gancho inicial, a cad\xEAncia das frases e a estrutura emocional deste v\xEDdeo de refer\xEAncia.`;
+    let response;
+    try {
+      response = await generateWithResilience({
+        primaryModel: "gemini-3.8-flash",
+        fallbackModel: "gemini-3.1-flash-lite",
+        contents: [
+          {
+            fileData: {
+              fileUri: meta.canonicalWatchUrl,
+              mimeType: "video/*"
+            }
+          },
+          { text: promptText }
+        ],
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: analysisSchema
+        }
+      });
+    } catch {
+      response = await generateWithResilience({
+        primaryModel: "gemini-3.8-flash",
+        fallbackModel: "gemini-3.1-flash-lite",
+        contents: promptText,
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: analysisSchema
+        }
+      });
+    }
+    const parsed = JSON.parse((response.text ?? "{}").trim());
+    return res.json({
+      success: true,
+      reference: {
+        videoId: meta.videoId,
+        url: meta.canonicalWatchUrl,
+        title: meta.title || parsed.tema_sugerido_ptbr || "V\xEDdeo de Refer\xEAncia",
+        authorName: meta.authorName || "YouTube",
+        thumbnailUrl: meta.thumbnailUrl,
+        isShorts: meta.isShorts,
+        ...parsed
+      }
+    });
+  } catch (error) {
+    console.error("Erro ao analisar link do YouTube:", error);
+    const formatted = formatApiErrorResponse(
+      error,
+      "N\xE3o foi poss\xEDvel analisar o link do YouTube agora. Tente novamente."
+    );
+    return res.status(formatted.status).json(formatted.body);
+  }
+});
 app.post("/api/youstory/generate", async (req, res) => {
   try {
     const {
-      tema,
+      tema: rawTema,
       modelo = 5,
+      estiloNarracao = "auto_modelo",
       modoVoz = "Modo C (100% Di\xE1logo)",
       opcaoModelo5 = "Op\xE7\xE3o 2 (Em Primeira Pessoa / Lip-Sync)",
+      youtubeReferenceUrl = "",
+      youtubeReferenceAnalysis = null,
       customModelConfig
     } = req.body;
-    if (!tema || typeof tema !== "string") {
-      return res.status(400).json({ error: "Digite ou selecione um tema para produzir o v\xEDdeo." });
+    let tema = String(rawTema || "").trim();
+    const cleanYtUrl = String(youtubeReferenceUrl || "").trim();
+    let ytMeta = null;
+    if (cleanYtUrl) {
+      ytMeta = await fetchYouTubeOembedMetadata(cleanYtUrl);
+      if (!tema) {
+        tema = String(youtubeReferenceAnalysis?.tema_sugerido_ptbr || "").trim() || (ytMeta.title ? `Hist\xF3ria Inspirada em: ${ytMeta.title}` : "Hist\xF3ria B\xEDblica Infantil Inspirada em Refer\xEAncia do YouTube");
+      }
+    }
+    if (!tema) {
+      return res.status(400).json({
+        error: "Digite um tema para a hist\xF3ria ou cole um link de v\xEDdeo do YouTube como modelo."
+      });
     }
     const modelNum = Number(modelo) || 5;
     const defaultIsVertical = modelNum === 4 || modelNum === 5;
     const proporcao = customModelConfig?.proporcao === "9:16" || customModelConfig?.proporcao === "16:9" ? customModelConfig.proporcao : defaultIsVertical ? "9:16" : "16:9";
     const isVertical = proporcao === "9:16";
     const aspectPrefix = isVertical ? "Vertical 9:16 aspect ratio" : "16:9 widescreen aspect ratio";
-    let takesCountRule = "";
-    const customTakesCount = Number(customModelConfig?.takesCount) || 0;
-    if (customModelConfig && customTakesCount >= 3) {
-      const totalSeconds = customTakesCount * 8;
-      const lastTake = customTakesCount;
-      const penultimateTake = customTakesCount - 1;
-      const speechStyleRule = customModelConfig.estiloFala === "voice_over_narrador" ? "Nos takes do meio (Takes 02 at\xE9 o Pen\xFAltimo Take), os personagens da hist\xF3ria N\xC3O falam ('no speaking, expressive facial reactions'), tipo_audio = 'voice_over', e a hist\xF3ria \xE9 conduzida por narra\xE7\xE3o em off emocionante (exceto Take 01 e \xDAltimo Take onde o Mascote fala direto para a c\xE2mera com lip_sync)." : customModelConfig.estiloFala === "lip_sync_1a_pessoa" ? `Nos takes do meio (Takes 02 at\xE9 o Pen\xFAltimo Take), o pr\xF3prio personagem b\xEDblico olha para a c\xE2mera e fala em 1\xAA pessoa contando sua experi\xEAncia ('talking directly to camera, saying in Brazilian Portuguese (PT-BR): "..."'), tipo_audio = 'lip_sync'.` : "Combine di\xE1logos diretos dos personagens (lip_sync) com a\xE7\xE3o expressiva.";
-      takesCountRule = `MODELO ${modelNum} CONFIGURADO (${customModelConfig.nome || `Modelo ${modelNum}`} | Propor\xE7\xE3o ${proporcao} | EXATAMENTE ${customTakesCount} Takes de 8s = ${totalSeconds} Segundos no total):
-CONCEITO DO MODELO: ${customModelConfig.conceitoInstrucao}
-ESTILO DE VOZ / FALA: ${speechStyleRule}
-${customModelConfig.gemCompetencia ? `
-COMPET\xCANCIA (GEM DO MODELO EDIT\xC1VEL):
+    const validSpeechStyles = [
+      "narracao_100_pura",
+      "voice_over_narrador",
+      "narracao_oracao_suave",
+      "lip_sync_1a_pessoa",
+      "dialogo_misto",
+      "dialogo_100_personagens"
+    ];
+    let effectiveSpeechStyle = "dialogo_misto";
+    if (validSpeechStyles.includes(estiloNarracao)) {
+      effectiveSpeechStyle = estiloNarracao;
+    } else if (customModelConfig?.estiloFala && validSpeechStyles.includes(customModelConfig.estiloFala)) {
+      effectiveSpeechStyle = customModelConfig.estiloFala;
+    } else if (modelNum === 3) {
+      effectiveSpeechStyle = "narracao_oracao_suave";
+    } else if (modelNum === 2 || modelNum === 4) {
+      effectiveSpeechStyle = "lip_sync_1a_pessoa";
+    } else if (modelNum === 5) {
+      effectiveSpeechStyle = opcaoModelo5.includes("Narra\xE7\xE3o") ? "voice_over_narrador" : "lip_sync_1a_pessoa";
+    } else {
+      effectiveSpeechStyle = modoVoz.includes("Narrador") ? "voice_over_narrador" : modoVoz.includes("Misto") ? "dialogo_misto" : "dialogo_100_personagens";
+    }
+    const defaultTakesByModel = {
+      1: 15,
+      2: 12,
+      3: 12,
+      4: 6,
+      5: 5
+    };
+    const customTakesCount = Number(customModelConfig?.takesCount) || defaultTakesByModel[modelNum] || 6;
+    const totalSeconds = customTakesCount * 8;
+    const penultimateTake = Math.max(2, customTakesCount - 1);
+    const speechDirective = buildSpeechStyleDirective(
+      effectiveSpeechStyle,
+      tema,
+      customTakesCount,
+      totalSeconds
+    );
+    const takesCountRule = `MODELO ${modelNum} CONFIGURADO (${customModelConfig?.nome || `Modelo ${modelNum}`} | Propor\xE7\xE3o ${proporcao} | EXATAMENTE ${customTakesCount} Takes de 8s = ${totalSeconds} Segundos no total):
+CONCEITO DO MODELO: ${customModelConfig?.conceitoInstrucao || "Hist\xF3ria b\xEDblica e moral em 3D Pixar com gancho forte nos primeiros 3 segundos, desenvolvimento emocionante e chamada final."}
+DIRETIVA OBRIGAT\xD3RIA DE NARRA\xC7\xC3O / ESTILO DE FALA (PRIORIDADE M\xC1XIMA):
+${speechDirective.styleRuleText}
+${customModelConfig?.gemCompetencia ? `
+COMPET\xCANCIA BASE DO MODELO (GEM):
 ${customModelConfig.gemCompetencia}
+(Nota: Respeite sempre a DIRETIVA OBRIGAT\xD3RIA DE NARRA\xC7\xC3O acima caso ela pe\xE7a 100% Apenas Narra\xE7\xE3o ou outro estilo espec\xEDfico!)
 ` : ""}
 ARQUITETURA EL\xC1STICA OBRIGAT\xD3RIA PARA CABER EXATAMENTE EM ${customTakesCount} TAKES (${totalSeconds}s) SEM CORTAR A HIST\xD3RIA:
-- TAKE 01 (00s-08s | GANCHO DE ALTO CTR): O Mascote Oficial abre o v\xEDdeo com uma pergunta ou revela\xE7\xE3o magn\xE9tica sobre "${tema}" que prende a crian\xE7a nos primeiros 3 segundos (lip_sync).
+${speechDirective.take01RuleText}
 - TAKES DO MEIO (Take 02 at\xE9 Take 0${penultimateTake}): Voc\xEA tem exatos ${customTakesCount - 2} takes centrais para contar a hist\xF3ria COMPLETA (In\xEDcio do acontecimento -> Cl\xEDmax visual emocionante -> Conclus\xE3o e li\xE7\xE3o moral/espiritual clara no Take 0${penultimateTake}). NUNCA deixe a hist\xF3ria incompleta ou cortada no meio!
-- TAKE 0${lastTake} (${penultimateTake * 8}s-${totalSeconds}s | CHAMADA FINAL CTA + BOT\xD5ES 3D): O Mascote Oficial aparece lado a lado com o personagem principal da hist\xF3ria sorrindo e apontando para os bot\xF5es 3D de LIKE e INSCREVER-SE, pedindo o like e a inscri\xE7\xE3o (lip_sync).`;
-    } else if (modelNum === 1) {
-      takesCountRule = `MODELO 1: Hist\xF3ria B\xEDblica ou Moral Infantil (Formato Longo | 16:9 Horizontal).
-Gere entre 15 e 16 Takes de exatos 8 segundos cada.
-Modo de Voz escolhido: ${modoVoz}.
-- Se Modo A (Narrador / Voice-over): Personagens agem com muita express\xE3o mas sem falar ('no speaking, expressive facial reactions'), acompanhados pelo texto de narra\xE7\xE3o em PT-BR (Exceto Take 01 e \xDAltimo Take, onde o Mascote fala direto para a c\xE2mera com lip_sync).
-- Se Modo B (Misto): Combina takes narrados (voice_over) com takes onde os personagens falam diretamente (lip_sync).
-- Se Modo C (100% Di\xE1logo): Todos os takes s\xE3o conduzidos pelas falas diretas dos personagens (lip_sync) com 'saying in Brazilian Portuguese (PT-BR): "..."'.
-Arco Narrativo: Take 01 (Mascote apresenta com gancho CTR) -> Takes 02 a 05 (Contexto e in\xEDcio do desafio) -> Takes 06 a 12 (Desenvolvimento, cl\xEDmax e aprendizado/milagre) -> Takes 13 a Pen\xFAltimo (Resolu\xE7\xE3o feliz e li\xE7\xE3o moral) -> \xDAltimo Take (Mascote + Personagem Principal + Bot\xF5es 3D de Like/Inscrever-se).`;
-    } else if (modelNum === 2) {
-      takesCountRule = `MODELO 2: Vlog de Personagem B\xEDblico / Hist\xF3rico (Formato M\xE9dio | 16:9 Horizontal).
-Gere exatos 12 Takes de 8 segundos cada (96 segundos).
-Conceito: O personagem conta a sua pr\xF3pria hist\xF3ria em primeira pessoa como se estivesse gravando um vlog ou conversando diretamente com a crian\xE7a ('POV selfie-style camera angle' ou 'talking directly to the camera with expressive hand gestures').
-Arco Narrativo: Take 01 (Mascote introduz o convidado com gancho CTR) -> Takes 02 a 11 (Personagem mostra seu cen\xE1rio e conta sua aventura completa com in\xEDcio, cl\xEDmax e li\xE7\xE3o) -> Take 12 (Mascote + Personagem do Vlog + Bot\xF5es 3D).`;
-    } else if (modelNum === 3) {
-      takesCountRule = `MODELO 3: Mensagem de F\xE9 / Ora\xE7\xE3o Infantil (Formato M\xE9dio | 16:9 Horizontal).
-Gere exatos 12 Takes de 8 segundos cada (96 segundos).
-Conceito: V\xEDdeo acolhedor, emocional e reconfortante (prote\xE7\xE3o divina, amor de Jesus, ora\xE7\xE3o da noite ou da manh\xE3, vencer o medo). Ilumina\xE7\xE3o m\xE1gica dourada e suave ('warm golden hour lighting, magical glowing particles, peaceful atmosphere').
-Arco Narrativo: Take 01 (Mascote acolhe a crian\xE7a) -> Takes 02 a 11 (Cenas serenas com crian\xE7as, anjos ou Jesus acolhendo e ensinando a orar) -> Take 12 (Mascote + Jesus/Personagem + Bot\xF5es 3D).`;
-    } else if (modelNum === 4) {
-      takesCountRule = `MODELO 4: Relato de Personagem B\xEDblico em 1\xAA Pessoa / Short Viral (Formato Curto | 9:16 Vertical | EXATAMENTE 6 Takes de 8s = 48 Segundos, abaixo de 50s).
-Conceito: O pr\xF3prio personagem b\xEDblico (ex: P\xF4ncio Pilatos, Pedro, Jonas, Zaqueu, Maria, Davi) conta em 1\xAA pessoa olhando para a c\xE2mara como viveu um momento decisivo da B\xEDblia, com ritmo din\xE2mico e cores vibrantes.
-Arco Narrativo El\xE1stico de 6 Takes (48 segundos):
-- Take 01 (00s-08s): Mascote Oficial faz um gancho forte de alto CTR apresentando o personagem e o grande mist\xE9rio/momento (lip_sync).
-- Take 02 (08s-16s): O Personagem B\xEDblico assume em 1\xAA pessoa ("Eu sou...") e revela onde estava e qual era o desafio (lip_sync).
-- Take 03 (16s-24s): O momento de maior tens\xE3o ou dilema (ex: Pilatos diante da bacia de \xE1gua e da multid\xE3o) (lip_sync).
-- Take 04 (24s-32s): O cl\xEDmax visual da cena e o que aconteceu de extraordin\xE1rio (lip_sync).
-- Take 05 (32s-40s): A grande li\xE7\xE3o espiritual/moral contada de forma simples e tocante para as crian\xE7as (lip_sync).
-- Take 06 (40s-48s): Mascote Oficial + Personagem B\xEDblico lado a lado sorrindo + Bot\xF5es 3D de LIKE e INSCREVER-SE (lip_sync).`;
-    } else {
-      takesCountRule = `MODELO 5: Curiosidades B\xEDblicas Express (Formato Fixo: 40 Segundos / EXATAMENTE 5 Takes de 8s | 9:16 Vertical).
-Op\xE7\xE3o escolhida para os Takes 02, 03 e 04: ${opcaoModelo5}.
-- Se Op\xE7\xE3o 1 (Em Narra\xE7\xE3o / Voice-over): Nos Takes 02, 03 e 04 os personagens da hist\xF3ria N\xC3O falam ('no speaking, dramatic and expressive action'), tipo_audio = 'voice_over', e o \xE1udio \xE9 feito por locu\xE7\xE3o em off.
-- Se Op\xE7\xE3o 2 (Em Primeira Pessoa / Lip-Sync): Nos Takes 02, 03 e 04 o pr\xF3prio personagem b\xEDblico olha para a c\xE2mera e conta a curiosidade falando ('saying in Brazilian Portuguese (PT-BR): "..."'), tipo_audio = 'lip_sync'.
-Estrutura Fixa dos 5 Takes do Modelo 5:
-- Take 01 (00s-08s): Mascote Oficial faz uma pergunta curiosa ("Voc\xEA sabia que...?") falando para a c\xE2mera (lip_sync).
-- Take 02 (08s-16s): Revela\xE7\xE3o da curiosidade parte 1.
-- Take 03 (16s-24s): Detalhe surpreendente ou cl\xEDmax visual da curiosidade.
-- Take 04 (24s-32s): Conclus\xE3o da curiosidade e li\xE7\xE3o r\xE1pida.
-- Take 05 (32s-40s): Mascote Oficial + Personagem da curiosidade lado a lado + Bot\xF5es 3D de LIKE e INSCREVER-SE (lip_sync).`;
-    }
+${speechDirective.lastTakeRuleText}`;
+    const youtubeReferenceBlock = cleanYtUrl ? `
+[MODELO DE REFER\xCANCIA YOUTUBE \u2014 CLONAR F\xD3RMULA E ESTILO NARRATIVO (ZERO PL\xC1GIO)]:
+- Link de Refer\xEAncia fornecido pelo utilizador: ${ytMeta?.canonicalWatchUrl || cleanYtUrl}
+${ytMeta?.title ? `- T\xEDtulo do V\xEDdeo de Refer\xEAncia: "${ytMeta.title}" (Canal: ${ytMeta.authorName || "YouTube"})` : ""}
+${youtubeReferenceAnalysis?.formula_viral_resumo ? `- F\xF3rmula Viral Detectada: ${youtubeReferenceAnalysis.formula_viral_resumo}` : ""}
+${youtubeReferenceAnalysis?.instrucao_clonagem_estilo ? `- Diretriz de Clonagem Criativa: ${youtubeReferenceAnalysis.instrucao_clonagem_estilo}` : "- Analise a estrutura de gancho, ritmo de cortes, estilo de narrativa e gatilhos de curiosidade deste v\xEDdeo de refer\xEAncia e aplique essa mesma estrutura vencedora de forma 100% original e in\xE9dita para o tema abaixo no universo 3D Pixar do Mundo Encantado."}
+` : "";
     const systemInstruction = `Voc\xEA \xE9 o motor central de produ\xE7\xE3o do canal "Mundo Encantado (YouStoryAI)", especializado em criar roteiros, prompts de gera\xE7\xE3o de v\xEDdeo em movimento para Google Veo / Omni Flash em estilo 3D Disney/Pixar, locu\xE7\xF5es e SEO para o p\xFAblico infantil (2 a 8 anos).
 
 REGRAS DE OURO INEGOCI\xC1VEIS (OBRIGAT\xD3RIO CUMPRIR 100%):
@@ -451,11 +672,11 @@ REGRAS DE OURO INEGOCI\xC1VEIS (OBRIGAT\xD3RIO CUMPRIR 100%):
    - Todas as falas, narra\xE7\xF5es, t\xEDtulos, descri\xE7\xF5es e tags devem ser estritamente em PT-BR natural e infantil.
    - PROIBIDO usar termos de Portugal (PT-PT) como "apanhei-te", "est\xE1s a orar", "inscrevam-se", "gosto", "ecr\xE3".
    - USE SEMPRE: "Te peguei", "voc\xEA est\xE1 orando", "deixa o seu like e se inscreve no canal".
-   - Nos prompts visuais em ingl\xEAs que possuam fala (tipo_audio = "lip_sync"), inclua obrigatoriamente no final da a\xE7\xE3o: saying in Brazilian Portuguese (PT-BR): "[fala exata em PT-BR]".
+   - ${speechDirective.isPureNarration ? "MODO 100% APENAS NARRA\xC7\xC3O ATIVO: Todos os takes devem ter tipo_audio = 'voice_over' e personagem_voz = 'Narrador Contador de Hist\xF3rias'. NUNCA coloque 'saying in Brazilian Portuguese' dentro do prompt_veo_en; coloque sempre 'no speaking, expressive facial reactions and cinematic 3D action'." : 'Nos prompts visuais em ingl\xEAs que possuam fala direta do personagem (tipo_audio = "lip_sync"), inclua obrigatoriamente no final da a\xE7\xE3o: saying in Brazilian Portuguese (PT-BR): "[fala exata em PT-BR]". J\xE1 nos takes narrados em off (tipo_audio = "voice_over"), coloque "no speaking, expressive facial reactions".'}
 
-2. ESTRUTURA DE PROMPTS (VISUAL EM EN COM MOVIMENTO + FALA EM PT-BR):
+2. ESTRUTURA DE PROMPTS (VISUAL EM EN COM MOVIMENTO + FALA/NARRA\xC7\xC3O EM PT-BR):
    - Todo o cen\xE1rio, ilumina\xE7\xE3o, c\xE2mera, movimento f\xEDsico dos personagens (walking, waving, smiling, pointing, expressive hand gestures, dynamic 3D animation) e roupas devem ser descritos em Ingl\xEAs (EN) detalhado come\xE7ando com "${aspectPrefix}, ".
-   - Apenas a fala exata vai entre aspas em Portugu\xEAs do Brasil (PT-BR).
+   - O texto falado ou narrado em Portugu\xEAs do Brasil (PT-BR) vai em "fala_ptbr".
 
 3. DURA\xC7\xC3O EXATA DE 8 SEGUNDOS POR TAKE:
    - Cada take equivale a uma gera\xE7\xE3o de v\xEDdeo de 8 segundos (duracao_segundos = 8).
@@ -466,10 +687,10 @@ REGRAS DE OURO INEGOCI\xC1VEIS (OBRIGAT\xD3RIO CUMPRIR 100%):
      ${MASCOTE_PROMPT_FIXO}
 
 5. REGRA DE ABERTURA E FECHAMENTO (CTA FINAL):
-   - TAKE 01 (Abertura): O Mascote Oficial abre sempre o v\xEDdeo dando boas-vindas ou fazendo um gancho curioso sobre o tema.
+   - TAKE 01 (Abertura): O Mascote Oficial abre sempre o v\xEDdeo dando boas-vindas ou aparecendo no gancho inicial sobre o tema.
    - \xDALTIMO TAKE (Fechamento + CTA + Bot\xF5es 3D): O Mascote Oficial aparece JUNTO com o(s) personagem(ns) principal(is) da hist\xF3ria no cen\xE1rio final, sorrindo e acenando, enquanto o Mascote aponta para os bot\xF5es 3D na tela.
    - Trecho obrigat\xF3rio no prompt_veo_en do \xFAltimo take:
-     "...pointing cheerfully at a glowing 3D animated blue thumbs-up 'LIKE' button and a bright red 'INSCREVER-SE' subscribe button with a golden notification bell floating on screen, while [inserir descri\xE7\xE3o f\xEDsica completa do personagem principal da hist\xF3ria] stands next to him smiling and waving, saying in Brazilian Portuguese (PT-BR): \\"[fala final em PT-BR pedindo para deixar o like e se inscrever no canal]\\""
+     ${speechDirective.closingPromptRuleText}
 
 6. CONSIST\xCANCIA VISUAL EXTREMA (ZERO REFER\xCANCIAS CRUZADAS):
    - A API de v\xEDdeo n\xE3o tem mem\xF3ria entre um take e outro.
@@ -496,7 +717,8 @@ REGRAS DE OURO INEGOCI\xC1VEIS (OBRIGAT\xD3RIO CUMPRIR 100%):
    - Tags (exatas 15 tags): Misture palavras-chave de cauda curta e cauda longa de alto volume de busca no YouTube Brasil (ex: historias biblicas para criancas, desenho biblico 3d pixar, mundo encantado, milagres de jesus infantil, desenho cristao infantil, etc.).
    - Hashtags (6 hashtags): Sempre inclua #MundoEncantado #HistoriasBiblicasInfantis #DesenhoBiblico3D #JesusParaCriancas${isVertical ? " #Shorts #YouTubeShorts" : " #DesenhoInfantil #BibliaParaCriancas"}.`;
     const userPrompt = `Produza o pacote completo e aut\xF4nomo para o tema: "${tema}".
-Configura\xE7\xE3o do Modelo:
+${youtubeReferenceBlock}
+Configura\xE7\xE3o do Modelo e Estilo de Narra\xE7\xE3o:
 ${takesCountRule}
 
 Entregue o JSON rigorosamente estruturado contendo:
@@ -506,111 +728,174 @@ Entregue o JSON rigorosamente estruturado contendo:
 - takes: Lista completa de takes de 8 segundos seguindo todas as regras de ouro, repetindo a descri\xE7\xE3o f\xEDsica integral dos personagens em cada prompt_veo_en (zero refer\xEAncias cruzadas) e descrevendo a\xE7\xF5es e movimentos vivos em 3D.
 - seo: 3 t\xEDtulos magn\xE9ticos de alto CTR em PT-BR, descri\xE7\xE3o completa e rica em SEO (com gancho, sinopse, li\xE7\xE3o de f\xE9, cap\xEDtulos 00:00 e chamada de inscri\xE7\xE3o), exatas 15 tags estrat\xE9gicas de alto volume de busca em PT-BR e 6 hashtags virais.
 - thumbnail: aspect_ratio ("${proporcao}"), titulo_capa_ptbr (t\xEDtulo curto e chamativo em MAI\xDASCULAS para a placa de madeira da capa, ex: "SANS\xC3O: O HOMEM MAIS FORTE DA B\xCDBLIA!"), prompt_en completo com as 3 Zonas Obrigat\xF3rias (Topo com logo "MUNDO ENCANTADO" + Mascote fazendo joinha, Centro com Her\xF3i + Mascote admirado com m\xE3ozinhas no rosto, Base com placa de madeira e o titulo_capa_ptbr em letras 3D amarelas/brancas com contorno vermelho), e ideia_visual_ptbr.`;
-    const response = await generateWithResilience({
-      primaryModel: "gemini-3.8-flash",
-      fallbackModel: "gemini-3.1-flash-lite",
-      contents: userPrompt,
-      config: {
-        systemInstruction,
-        responseMimeType: "application/json",
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            modelo: { type: Type.INTEGER },
-            proporcao: { type: Type.STRING },
-            personagens: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  nome: { type: Type.STRING },
-                  prompt_fisico_en: { type: Type.STRING },
-                  perfil_voz_ptbr: { type: Type.STRING }
-                },
-                required: ["nome", "prompt_fisico_en", "perfil_voz_ptbr"]
-              }
-            },
-            takes: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  numero_take: { type: Type.INTEGER },
-                  duracao_segundos: { type: Type.INTEGER },
-                  tipo_audio: {
-                    type: Type.STRING,
-                    description: "lip_sync ou voice_over"
-                  },
-                  personagem_voz: {
-                    type: Type.STRING,
-                    description: "Nome do personagem que fala ou Narrador"
-                  },
-                  prompt_veo_en: { type: Type.STRING },
-                  fala_ptbr: { type: Type.STRING }
-                },
-                required: [
-                  "numero_take",
-                  "duracao_segundos",
-                  "tipo_audio",
-                  "personagem_voz",
-                  "prompt_veo_en",
-                  "fala_ptbr"
-                ]
-              }
-            },
-            seo: {
+    const generationConfig = {
+      systemInstruction,
+      responseMimeType: "application/json",
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          modelo: { type: Type.INTEGER },
+          proporcao: { type: Type.STRING },
+          personagens: {
+            type: Type.ARRAY,
+            items: {
               type: Type.OBJECT,
               properties: {
-                titulos: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING }
-                },
-                descricao: { type: Type.STRING },
-                tags: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING }
-                },
-                hashtags: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING }
-                }
+                nome: { type: Type.STRING },
+                prompt_fisico_en: { type: Type.STRING },
+                perfil_voz_ptbr: { type: Type.STRING }
               },
-              required: ["titulos", "descricao", "tags", "hashtags"]
-            },
-            thumbnail: {
+              required: ["nome", "prompt_fisico_en", "perfil_voz_ptbr"]
+            }
+          },
+          takes: {
+            type: Type.ARRAY,
+            items: {
               type: Type.OBJECT,
               properties: {
-                aspect_ratio: { type: Type.STRING },
-                titulo_capa_ptbr: { type: Type.STRING },
-                prompt_en: { type: Type.STRING },
-                ideia_visual_ptbr: { type: Type.STRING }
+                numero_take: { type: Type.INTEGER },
+                duracao_segundos: { type: Type.INTEGER },
+                tipo_audio: {
+                  type: Type.STRING,
+                  description: "lip_sync ou voice_over"
+                },
+                personagem_voz: {
+                  type: Type.STRING,
+                  description: "Nome do personagem que fala ou Narrador"
+                },
+                prompt_veo_en: { type: Type.STRING },
+                fala_ptbr: { type: Type.STRING }
               },
               required: [
-                "aspect_ratio",
-                "titulo_capa_ptbr",
-                "prompt_en",
-                "ideia_visual_ptbr"
+                "numero_take",
+                "duracao_segundos",
+                "tipo_audio",
+                "personagem_voz",
+                "prompt_veo_en",
+                "fala_ptbr"
               ]
             }
           },
-          required: [
-            "modelo",
-            "proporcao",
-            "personagens",
-            "takes",
-            "seo",
-            "thumbnail"
-          ]
-        }
+          seo: {
+            type: Type.OBJECT,
+            properties: {
+              titulos: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING }
+              },
+              descricao: { type: Type.STRING },
+              tags: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING }
+              },
+              hashtags: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING }
+              }
+            },
+            required: ["titulos", "descricao", "tags", "hashtags"]
+          },
+          thumbnail: {
+            type: Type.OBJECT,
+            properties: {
+              aspect_ratio: { type: Type.STRING },
+              titulo_capa_ptbr: { type: Type.STRING },
+              prompt_en: { type: Type.STRING },
+              ideia_visual_ptbr: { type: Type.STRING }
+            },
+            required: [
+              "aspect_ratio",
+              "titulo_capa_ptbr",
+              "prompt_en",
+              "ideia_visual_ptbr"
+            ]
+          }
+        },
+        required: [
+          "modelo",
+          "proporcao",
+          "personagens",
+          "takes",
+          "seo",
+          "thumbnail"
+        ]
       }
-    });
+    };
+    let response;
+    if (ytMeta?.videoId && !youtubeReferenceAnalysis) {
+      try {
+        response = await generateWithResilience({
+          primaryModel: "gemini-3.8-flash",
+          fallbackModel: "gemini-3.1-flash-lite",
+          contents: [
+            {
+              fileData: {
+                fileUri: ytMeta.canonicalWatchUrl,
+                mimeType: "video/*"
+              }
+            },
+            { text: userPrompt }
+          ],
+          config: generationConfig
+        });
+      } catch {
+        response = await generateWithResilience({
+          primaryModel: "gemini-3.8-flash",
+          fallbackModel: "gemini-3.1-flash-lite",
+          contents: userPrompt,
+          config: generationConfig
+        });
+      }
+    } else {
+      response = await generateWithResilience({
+        primaryModel: "gemini-3.8-flash",
+        fallbackModel: "gemini-3.1-flash-lite",
+        contents: userPrompt,
+        config: generationConfig
+      });
+    }
     const parsed = JSON.parse((response.text ?? "{}").trim());
     if (Array.isArray(parsed.takes) && parsed.takes.length > 0) {
-      parsed.takes = parsed.takes.map((t, idx) => ({
-        ...t,
-        numero_take: idx + 1,
-        duracao_segundos: 8
-      }));
+      const totalTakesLen = parsed.takes.length;
+      parsed.takes = parsed.takes.map((t, idx) => {
+        const isFirstOrLast = idx === 0 || idx === totalTakesLen - 1;
+        let tipoAudio = t.tipo_audio;
+        let personagemVoz = t.personagem_voz;
+        let promptVeoEn = String(t.prompt_veo_en || "");
+        if (effectiveSpeechStyle === "narracao_100_pura") {
+          tipoAudio = "voice_over";
+          personagemVoz = "Narrador Contador de Hist\xF3rias";
+          promptVeoEn = promptVeoEn.replace(
+            /,?\s*saying in Brazilian Portuguese \(PT-BR\):\s*"[^"]*"/gi,
+            ", no speaking, expressive facial reactions"
+          ).replace(
+            /,?\s*talking directly to (the )?camera/gi,
+            ", expressive cinematic 3D action, no speaking"
+          );
+          if (!/no speaking/i.test(promptVeoEn)) {
+            promptVeoEn = `${promptVeoEn.replace(/\.?\s*$/, "")}, no speaking, expressive facial reactions.`;
+          }
+        } else if ((effectiveSpeechStyle === "voice_over_narrador" || effectiveSpeechStyle === "narracao_oracao_suave") && !isFirstOrLast) {
+          tipoAudio = "voice_over";
+          if (!personagemVoz || !String(personagemVoz).toLowerCase().includes("narrador")) {
+            personagemVoz = "Narrador Contador de Hist\xF3rias";
+          }
+          promptVeoEn = promptVeoEn.replace(
+            /,?\s*saying in Brazilian Portuguese \(PT-BR\):\s*"[^"]*"/gi,
+            ", no speaking, expressive facial reactions"
+          );
+        } else if (effectiveSpeechStyle === "dialogo_100_personagens") {
+          tipoAudio = "lip_sync";
+        }
+        return {
+          ...t,
+          numero_take: idx + 1,
+          duracao_segundos: 8,
+          tipo_audio: tipoAudio,
+          personagem_voz: personagemVoz,
+          prompt_veo_en: promptVeoEn
+        };
+      });
     }
     if (parsed.thumbnail) {
       const coverTitle = deriveImpactCoverTitlePtbr(
@@ -628,6 +913,8 @@ Entregue o JSON rigorosamente estruturado contendo:
     return res.json({
       success: true,
       generatedAt: (/* @__PURE__ */ new Date()).toISOString(),
+      resolvedTema: tema,
+      effectiveSpeechStyle,
       data: parsed
     });
   } catch (error) {

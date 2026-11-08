@@ -18,6 +18,7 @@ import {
   CustomModelConfig,
   DEFAULT_MODELS_CONFIG,
   ModelSpeechStyle,
+  SPEECH_STYLE_OPTIONS,
 } from "../services/modelConfigStorage";
 
 interface ModelConfigModalProps {
@@ -308,7 +309,7 @@ export const ModelConfigModal: React.FC<ModelConfigModalProps> = ({
 
             <div className="sm:col-span-3">
               <label className="block text-slate-400 mb-1 font-medium">
-                Estilo de Fala:
+                Estilo de Fala / Narração:
               </label>
               <select
                 value={draft.estiloFala}
@@ -320,13 +321,11 @@ export const ModelConfigModal: React.FC<ModelConfigModalProps> = ({
                 }
                 className="w-full px-3 py-2 bg-slate-950/90 border border-white/[0.09] rounded-xl text-slate-100 focus:outline-none focus:border-amber-400/80 transition-all duration-150"
               >
-                <option value="lip_sync_1a_pessoa">
-                  1ª Pessoa (Lip-Sync)
-                </option>
-                <option value="voice_over_narrador">
-                  Narração em Off
-                </option>
-                <option value="dialogo_misto">Diálogo / Misto</option>
+                {SPEECH_STYLE_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.shortLabel}
+                  </option>
+                ))}
               </select>
             </div>
           </div>
