@@ -487,7 +487,9 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
       width,
       height,
       progressRatio,
-      activeCfg.transitionStyle || "page_turn"
+      activeCfg.transitionStyle || "page_turn",
+      effectiveTakeIdx,
+      project.takes.length
     );
   };
 
@@ -1019,15 +1021,21 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
         ...destNode.stream.getAudioTracks(),
       ]);
 
+      // Prefer hardware-accelerated H264 / VP8 codecs over software VP9 to prevent CPU frame drops during 720p30 real-time encoding
       const mimeType = MediaRecorder.isTypeSupported(
-        "video/webm;codecs=vp9,opus"
+        "video/webm;codecs=h264,opus"
       )
-        ? "video/webm;codecs=vp9,opus"
+        ? "video/webm;codecs=h264,opus"
         : MediaRecorder.isTypeSupported("video/webm;codecs=vp8,opus")
         ? "video/webm;codecs=vp8,opus"
+        : MediaRecorder.isTypeSupported("video/webm;codecs=vp9,opus")
+        ? "video/webm;codecs=vp9,opus"
         : "video/webm";
 
-      const recorder = new MediaRecorder(combinedStream, { mimeType });
+      const recorder = new MediaRecorder(combinedStream, {
+        mimeType,
+        videoBitsPerSecond: 4500000,
+      });
       const chunks: BlobPart[] = [];
       recorder.ondataavailable = (e) => {
         if (e.data.size > 0) chunks.push(e.data);
@@ -1039,7 +1047,7 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
         };
       });
 
-      recorder.start();
+      recorder.start(250);
       let lastReportedPct = 0;
 
       // Optional 0.45s 3D Thumbnail Intro Frame (Forces YouTube Shorts & YouTube Studio to display the 3D Thumbnail with "MUNDO ENCANTADO" logo)
@@ -1195,10 +1203,12 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
           } catch {}
         }
 
-        // Real-time Wall-Clock Synchronized Loop (prevents setTimeout drift from extending take past video/audio duration)
+        // Compensating 30 FPS Frame Clock (subtracts draw time from wait interval so 30.0 FPS is locked with zero stutter)
+        const FRAME_INTERVAL_MS = 1000 / 30;
         const takeStartPerf = performance.now();
         const stepIntervalMs = (activeMusicTheme?.frameStep || 12) * 33;
         let nextMusicAtMs = 0;
+        let frameIndex = 0;
         const autoDuckEnabled = activeCfg.autoMusicDucking ?? true;
 
         while (true) {
@@ -1228,7 +1238,7 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
           const overallRatio =
             (tIdx + ratio) / Math.max(project.takes.length, 1);
           const nextPct = Math.min(99, Math.round(overallRatio * 100));
-          if (nextPct - lastReportedPct >= 2 || nextPct === 99) {
+          if (nextPct - lastReportedPct >= 3 || nextPct === 99) {
             lastReportedPct = nextPct;
             setAssemblyProgressPct(nextPct);
           }
@@ -1243,16 +1253,17 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
             overallRatio,
             preloadedLogoImg
           );
-          if (typeof videoTrack?.requestFrame === "function") {
-            try {
-              videoTrack.requestFrame();
-            } catch {}
-          }
 
           if (elapsedMs >= takeDurationMs) {
             break;
           }
-          await new Promise((r) => setTimeout(r, 30));
+          frameIndex++;
+          const targetNextPerf = takeStartPerf + frameIndex * FRAME_INTERVAL_MS;
+          const waitMs = Math.max(
+            4,
+            Math.round(targetNextPerf - performance.now())
+          );
+          await new Promise((r) => setTimeout(r, waitMs));
         }
 
         // Cleanly stop and disconnect take audio/video sources so zero bleed or repetition occurs on next take

@@ -37,6 +37,7 @@ import {
 import { StudioLoginScreen } from "./components/StudioLoginScreen";
 import { StudioSettingsModal } from "./components/StudioSettingsModal";
 import { ModelConfigModal } from "./components/ModelConfigModal";
+import { ApiCreditBalanceBadge } from "./components/ApiCreditBalanceBadge";
 import {
   CustomModelConfig,
   DEFAULT_MODELS_CONFIG,
@@ -1114,6 +1115,8 @@ export default function App() {
               {isConnectingYouTube ? "Conectando..." : "Conectar YouTube"}
             </button>
           )}
+
+          <ApiCreditBalanceBadge />
 
           <button
             type="button"

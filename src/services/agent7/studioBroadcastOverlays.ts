@@ -26,6 +26,46 @@ export const WATERMARK_POSITION_OPTIONS: Array<{
 let cachedLogoImg: HTMLImageElement | null = null;
 let logoLoadPromise: Promise<HTMLImageElement | null> | null = null;
 
+// Pre-rendered offscreen vignette canvas cache for zero-CPU 30fps rendering
+let cachedVignetteCanvas: HTMLCanvasElement | null = null;
+let cachedVignetteKey = "";
+
+function getOrCreateVignetteCanvas(
+  width: number,
+  height: number
+): HTMLCanvasElement | null {
+  if (typeof document === "undefined") return null;
+  const key = `${width}x${height}`;
+  if (cachedVignetteCanvas && cachedVignetteKey === key) {
+    return cachedVignetteCanvas;
+  }
+  try {
+    const off = document.createElement("canvas");
+    off.width = width;
+    off.height = height;
+    const octx = off.getContext("2d");
+    if (octx) {
+      const vignette = octx.createRadialGradient(
+        width * 0.5,
+        height * 0.48,
+        Math.min(width, height) * 0.36,
+        width * 0.5,
+        height * 0.5,
+        Math.max(width, height) * 0.76
+      );
+      vignette.addColorStop(0, "rgba(0, 0, 0, 0)");
+      vignette.addColorStop(0.74, "rgba(2, 6, 23, 0.05)");
+      vignette.addColorStop(1, "rgba(2, 6, 23, 0.28)");
+      octx.fillStyle = vignette;
+      octx.fillRect(0, 0, width, height);
+      cachedVignetteCanvas = off;
+      cachedVignetteKey = key;
+      return off;
+    }
+  } catch {}
+  return null;
+}
+
 export function getCachedOfficialChannelLogo(): HTMLImageElement | null {
   if (
     cachedLogoImg &&
@@ -111,7 +151,7 @@ function drawMini4PointStar(
 }
 
 /**
- * 1. Acabamento de Lente de Cinema 3D: Raios Solares Volumétricos ("God Rays") + Vinheta Suave
+ * 1. Acabamento de Lente de Cinema 3D: Raios Solares Volumétricos ("God Rays") + Vinheta Cacheada GPU
  */
 export function drawCinematicLensAndGodRays(
   ctx: CanvasRenderingContext2D,
@@ -125,61 +165,39 @@ export function drawCinematicLensAndGodRays(
 
   ctx.save();
 
-  // A. Moving Volumetric Golden Sunbeams ("God Rays") from upper sky
-  const sway = Math.sin(progressRatio * Math.PI * 2) * width * 0.045;
+  // A. Fast GPU-friendly Sunbeams from upper sky
+  const sway = Math.sin(progressRatio * Math.PI * 2) * width * 0.04;
   const sourceX = width * 0.24 + sway;
-  const sourceY = -height * 0.12;
+  const sourceY = -height * 0.1;
 
-  const rayColor =
+  ctx.fillStyle =
     colorGrading === "vibrant_pop"
-      ? "rgba(186, 230, 253, 0.065)"
-      : "rgba(253, 224, 71, 0.075)";
+      ? "rgba(186, 230, 253, 0.032)"
+      : "rgba(253, 224, 71, 0.038)";
 
-  for (let r = 0; r < 3; r++) {
-    const spreadBase = width * (0.22 + r * 0.26) + sway * (1.2 - r * 0.25);
-    const rayWidth = width * (0.14 + r * 0.03);
-
-    const rayGrad = ctx.createLinearGradient(
-      sourceX,
-      0,
-      spreadBase,
-      height * 0.78
-    );
-    rayGrad.addColorStop(0, rayColor);
-    rayGrad.addColorStop(0.55, "rgba(254, 240, 138, 0.025)");
-    rayGrad.addColorStop(1, "rgba(254, 240, 138, 0)");
-
-    ctx.fillStyle = rayGrad;
+  for (let r = 0; r < 2; r++) {
+    const spreadBase = width * (0.25 + r * 0.32) + sway * (1.1 - r * 0.25);
+    const rayWidth = width * (0.13 + r * 0.03);
     ctx.beginPath();
-    ctx.moveTo(sourceX - width * 0.03, sourceY);
-    ctx.lineTo(sourceX + width * 0.05, sourceY);
-    ctx.lineTo(spreadBase + rayWidth, height * 0.82);
-    ctx.lineTo(spreadBase - rayWidth * 0.5, height * 0.82);
+    ctx.moveTo(sourceX - width * 0.02, sourceY);
+    ctx.lineTo(sourceX + width * 0.04, sourceY);
+    ctx.lineTo(spreadBase + rayWidth, height * 0.72);
+    ctx.lineTo(spreadBase - rayWidth * 0.4, height * 0.72);
     ctx.closePath();
     ctx.fill();
   }
 
-  // B. Warm Top Rim Glow + Soft Studio Edge Vignette
-  const vignette = ctx.createRadialGradient(
-    width * 0.5,
-    height * 0.48,
-    Math.min(width, height) * 0.34,
-    width * 0.5,
-    height * 0.5,
-    Math.max(width, height) * 0.76
-  );
-  vignette.addColorStop(0, "rgba(0, 0, 0, 0)");
-  vignette.addColorStop(0.72, "rgba(2, 6, 23, 0.06)");
-  vignette.addColorStop(1, "rgba(2, 6, 23, 0.32)");
-
-  ctx.fillStyle = vignette;
-  ctx.fillRect(0, 0, width, height);
+  // B. Cached Vignette (1 single GPU drawImage instead of per-frame radialGradient)
+  const vigCanvas = getOrCreateVignetteCanvas(width, height);
+  if (vigCanvas) {
+    ctx.drawImage(vigCanvas, 0, 0);
+  }
 
   ctx.restore();
 }
 
 /**
- * 2. Marca d'Água Oficial do Canal ("TV Bug") com a Logo Oficial do Mundo Encantado
+ * 2. Marca d'Água Oficial do Canal ("TV Bug") com a Logo Oficial do Mundo Encantado (Zero shadowBlur)
  */
 export function drawOfficialChannelLogoWatermark(
   ctx: CanvasRenderingContext2D,
@@ -194,7 +212,6 @@ export function drawOfficialChannelLogoWatermark(
   const img = logoImg || getCachedOfficialChannelLogo();
   const isVertical = height > width;
 
-  // Responsive size that stays crisp on both 16:9 and 9:16 Shorts
   const badgeSize = isVertical
     ? Math.round(width * 0.145)
     : Math.round(height * 0.135);
@@ -203,40 +220,24 @@ export function drawOfficialChannelLogoWatermark(
     ? Math.round(height * 0.028)
     : Math.round(height * 0.032);
 
-  const floatOffsetY = Math.sin(progressRatio * Math.PI * 2) * 2.5;
-  const x =
-    position === "top_left" ? padX : width - badgeSize - padX;
+  const floatOffsetY = Math.sin(progressRatio * Math.PI * 2) * 2.2;
+  const x = position === "top_left" ? padX : width - badgeSize - padX;
   const y = padY + floatOffsetY;
   const cx = x + badgeSize / 2;
   const cy = y + badgeSize / 2;
 
   ctx.save();
-  ctx.globalAlpha = 0.9;
+  ctx.globalAlpha = 0.92;
 
-  // Subtle golden halo behind the medallion
-  const haloGrad = ctx.createRadialGradient(
-    cx,
-    cy,
-    badgeSize * 0.25,
-    cx,
-    cy,
-    badgeSize * 0.62
-  );
-  haloGrad.addColorStop(0, "rgba(251, 191, 36, 0.36)");
-  haloGrad.addColorStop(1, "rgba(251, 191, 36, 0)");
-  ctx.fillStyle = haloGrad;
+  // Fast soft dark drop-circle instead of expensive CPU shadowBlur
+  ctx.fillStyle = "rgba(2, 6, 23, 0.38)";
   ctx.beginPath();
-  ctx.arc(cx, cy, badgeSize * 0.62, 0, Math.PI * 2);
+  ctx.arc(cx, cy + 3, badgeSize * 0.49, 0, Math.PI * 2);
   ctx.fill();
 
   if (img && img.complete && img.naturalWidth > 0) {
-    ctx.shadowColor = "rgba(0, 0, 0, 0.55)";
-    ctx.shadowBlur = 10;
-    ctx.shadowOffsetY = 3;
     ctx.drawImage(img, x, y, badgeSize, badgeSize);
-    ctx.shadowBlur = 0;
 
-    // Periodic sparkle star on the edge of the logo medallion
     const sparklePulse = Math.max(
       0,
       Math.sin(progressRatio * Math.PI * 4 - 0.6)
@@ -251,8 +252,7 @@ export function drawOfficialChannelLogoWatermark(
       );
     }
   } else {
-    // Fallback emblem if image is still loading on very first frame
-    ctx.fillStyle = "rgba(15, 23, 42, 0.78)";
+    ctx.fillStyle = "rgba(15, 23, 42, 0.82)";
     drawRoundedRectPath(ctx, x - 10, y, badgeSize + 20, badgeSize * 0.48, 12);
     ctx.fill();
     ctx.strokeStyle = "rgba(251, 191, 36, 0.75)";
@@ -270,7 +270,7 @@ export function drawOfficialChannelLogoWatermark(
 }
 
 /**
- * 3. Tarja Cinematográfica de Apresentação do Personagem ("Lower Third" em Pergaminho Dourado)
+ * 3. Tarja Cinematográfica de Apresentação do Personagem ("Lower Third" — Zero shadowBlur)
  */
 export function drawCharacterIntroLowerThird(
   ctx: CanvasRenderingContext2D,
@@ -285,10 +285,9 @@ export function drawCharacterIntroLowerThird(
   enabled = true
 ): void {
   if (!enabled) return;
-  // Show during the first 34% of Take 01 (Mascot Hook) or Take 02 (Main Story Character Intro), never on final CTA take
   if (takeIndex >= totalTakes - 1) return;
   if (takeIndex > 2) return;
-  if (progressRatio < 0.03 || progressRatio > 0.35) return;
+  if (progressRatio < 0.06 || progressRatio > 0.36) return;
 
   const rawName = (take.personagem_voz || "").trim();
   if (!rawName) return;
@@ -296,7 +295,6 @@ export function drawCharacterIntroLowerThird(
   const isMascot = rawName.toLowerCase().includes("mascote");
   const isNarrator = rawName.toLowerCase().includes("narrador");
 
-  // Only show on Take 01 for Mascot or Take 02 for the main Biblical character/narrator
   if (takeIndex === 0 && !isMascot) return;
   if (takeIndex === 2 && isNarrator) return;
 
@@ -317,25 +315,24 @@ export function drawCharacterIntroLowerThird(
     ? cleanTheme
     : "Personagem da História Bíblica ✨";
 
-  // Smooth slide-in and slide-out animation
   let animAlpha = 1;
   let offsetX = 0;
-  if (progressRatio < 0.09) {
-    const t = (progressRatio - 0.03) / 0.06;
+  if (progressRatio < 0.11) {
+    const t = (progressRatio - 0.06) / 0.05;
     const ease = 1 - Math.pow(1 - Math.max(0, Math.min(1, t)), 3);
     animAlpha = ease;
-    offsetX = -(1 - ease) * 60;
-  } else if (progressRatio > 0.28) {
-    const t = (progressRatio - 0.28) / 0.07;
+    offsetX = -(1 - ease) * 50;
+  } else if (progressRatio > 0.3) {
+    const t = (progressRatio - 0.3) / 0.06;
     const ease = 1 - Math.max(0, Math.min(1, t));
     animAlpha = ease;
-    offsetX = -(1 - ease) * 45;
+    offsetX = -(1 - ease) * 40;
   }
 
   const isVertical = height > width;
   const cardH = isVertical
     ? Math.round(height * 0.062)
-    : Math.round(height * 0.088);
+    : Math.round(height * 0.086);
   const titleFontSize = Math.max(14, Math.round(cardH * 0.33));
   const subFontSize = Math.max(11, Math.round(cardH * 0.23));
 
@@ -356,31 +353,23 @@ export function drawCharacterIntroLowerThird(
   const baseX =
     (isVertical ? Math.round(width * 0.045) : Math.round(width * 0.035)) +
     offsetX;
-  // Position in upper-left/mid-left safe zone so it never collides with bottom subtitles
   const baseY = isVertical
     ? Math.round(height * 0.115)
     : Math.round(height * 0.135);
 
-  // Dark Navy + Gold Rim Badge
-  const bgGrad = ctx.createLinearGradient(baseX, baseY, baseX + cardW, baseY);
-  bgGrad.addColorStop(0, "rgba(15, 23, 42, 0.92)");
-  bgGrad.addColorStop(0.85, "rgba(30, 41, 59, 0.88)");
-  bgGrad.addColorStop(1, "rgba(15, 23, 42, 0.75)");
-
-  ctx.shadowColor = "rgba(0, 0, 0, 0.55)";
-  ctx.shadowBlur = 14;
-  ctx.shadowOffsetY = 4;
-
-  drawRoundedRectPath(ctx, baseX, baseY, cardW, cardH, cardH * 0.28);
-  ctx.fillStyle = bgGrad;
+  // Fast solid offset shadow
+  drawRoundedRectPath(ctx, baseX, baseY + 4, cardW, cardH, cardH * 0.28);
+  ctx.fillStyle = "rgba(2, 6, 23, 0.55)";
   ctx.fill();
 
-  ctx.shadowBlur = 0;
+  drawRoundedRectPath(ctx, baseX, baseY, cardW, cardH, cardH * 0.28);
+  ctx.fillStyle = "rgba(15, 23, 42, 0.92)";
+  ctx.fill();
+
   ctx.lineWidth = 2;
   ctx.strokeStyle = "rgba(251, 191, 36, 0.85)";
   ctx.stroke();
 
-  // Left Gold Accent Bar / Logo Medallion
   const img = logoImg || getCachedOfficialChannelLogo();
   const avatarCenterX = baseX + iconBoxW * 0.52;
   const avatarCenterY = baseY + cardH * 0.5;
@@ -416,7 +405,6 @@ export function drawCharacterIntroLowerThird(
     );
   }
 
-  // Texts
   const textX = baseX + iconBoxW * 0.96;
   ctx.textAlign = "left";
   ctx.textBaseline = "middle";
@@ -433,7 +421,7 @@ export function drawCharacterIntroLowerThird(
 }
 
 /**
- * 4. Card 3D Animado de "LIKE 👍 + INSCREVER-SE 🔔" com a Logo Oficial no Último Take
+ * 4. Card 3D Animado de "LIKE 👍 + INSCREVER-SE 🔔" com a Logo Oficial no Último Take (Zero shadowBlur)
  */
 export function drawFinalTakeAnimatedCtaCard(
   ctx: CanvasRenderingContext2D,
@@ -447,7 +435,6 @@ export function drawFinalTakeAnimatedCtaCard(
   if (!enabled || !isLastTake) return;
   if (progressRatio < 0.08) return;
 
-  // Smooth spring entrance between 0.08 and 0.18
   const enterT = Math.min(1, Math.max(0, (progressRatio - 0.08) / 0.1));
   const springEase = 1 - Math.pow(1 - enterT, 3);
 
@@ -460,7 +447,6 @@ export function drawFinalTakeAnimatedCtaCard(
     : Math.round(height * 0.118);
 
   const cardX = Math.round((width - cardW) / 2);
-  // Positioned at top-center on the final take so it never blocks the character's face or bottom subtitles
   const targetY = isVertical
     ? Math.round(height * 0.095)
     : Math.round(height * 0.055);
@@ -481,31 +467,19 @@ export function drawFinalTakeAnimatedCtaCard(
   ctx.save();
   ctx.globalAlpha = springEase * 0.97;
 
-  // Card 3D Glass Dark + Golden Border
-  ctx.shadowColor = "rgba(0, 0, 0, 0.65)";
-  ctx.shadowBlur = 18;
-  ctx.shadowOffsetY = 6;
-
-  const cardGrad = ctx.createLinearGradient(
-    cardX,
-    cardY,
-    cardX + cardW,
-    cardY + cardH
-  );
-  cardGrad.addColorStop(0, "rgba(15, 23, 42, 0.95)");
-  cardGrad.addColorStop(0.5, "rgba(30, 27, 75, 0.94)");
-  cardGrad.addColorStop(1, "rgba(15, 23, 42, 0.95)");
-
-  drawRoundedRectPath(ctx, cardX, cardY, cardW, cardH, cardH * 0.32);
-  ctx.fillStyle = cardGrad;
+  // Fast solid offset shadow instead of CPU shadowBlur
+  drawRoundedRectPath(ctx, cardX, cardY + 5, cardW, cardH, cardH * 0.32);
+  ctx.fillStyle = "rgba(2, 6, 23, 0.6)";
   ctx.fill();
 
-  ctx.shadowBlur = 0;
+  drawRoundedRectPath(ctx, cardX, cardY, cardW, cardH, cardH * 0.32);
+  ctx.fillStyle = "rgba(15, 23, 42, 0.95)";
+  ctx.fill();
+
   ctx.lineWidth = 2.5;
   ctx.strokeStyle = "#fbbf24";
   ctx.stroke();
 
-  // Left: Official Channel Logo Avatar
   const img = logoImg || getCachedOfficialChannelLogo();
   const avatarR = Math.round(cardH * 0.38);
   const avatarCX = cardX + Math.round(cardH * 0.55);
@@ -533,7 +507,6 @@ export function drawFinalTakeAnimatedCtaCard(
     ctx.stroke();
   }
 
-  // Channel Name & Callout
   const textStartX = avatarCX + avatarR + Math.round(cardH * 0.18);
   const titleFont = Math.max(12, Math.round(cardH * 0.25));
   const subFont = Math.max(10, Math.round(cardH * 0.19));
@@ -552,7 +525,6 @@ export function drawFinalTakeAnimatedCtaCard(
     cardY + cardH * 0.68
   );
 
-  // Right Side Buttons: 1) Blue 3D LIKE Button + 2) Red/Gold 3D INSCREVER-SE Button
   const subBtnW = Math.round(cardW * 0.29);
   const subBtnH = Math.round(cardH * 0.62);
   const subBtnX = cardX + cardW - subBtnW - Math.round(cardH * 0.2);
@@ -563,27 +535,12 @@ export function drawFinalTakeAnimatedCtaCard(
   const likeBtnX = subBtnX - likeBtnW - Math.round(cardH * 0.14);
   const likeBtnY = subBtnY;
 
-  // Draw LIKE Button
   ctx.save();
   const likeCenterX = likeBtnX + likeBtnW / 2;
   const likeCenterY = likeBtnY + likeBtnH / 2;
   ctx.translate(likeCenterX, likeCenterY);
   ctx.scale(likeBounce, likeBounce);
   ctx.translate(-likeCenterX, -likeCenterY);
-
-  const likeGrad = ctx.createLinearGradient(
-    likeBtnX,
-    likeBtnY,
-    likeBtnX,
-    likeBtnY + likeBtnH
-  );
-  if (likeClicked) {
-    likeGrad.addColorStop(0, "#38bdf8");
-    likeGrad.addColorStop(1, "#0284c7");
-  } else {
-    likeGrad.addColorStop(0, "#1e293b");
-    likeGrad.addColorStop(1, "#0f172a");
-  }
 
   drawRoundedRectPath(
     ctx,
@@ -593,7 +550,7 @@ export function drawFinalTakeAnimatedCtaCard(
     likeBtnH,
     likeBtnH * 0.3
   );
-  ctx.fillStyle = likeGrad;
+  ctx.fillStyle = likeClicked ? "#0284c7" : "#1e293b";
   ctx.fill();
   ctx.lineWidth = 1.8;
   ctx.strokeStyle = likeClicked ? "#bae6fd" : "rgba(148, 163, 184, 0.5)";
@@ -606,7 +563,6 @@ export function drawFinalTakeAnimatedCtaCard(
   ctx.fillText("👍 LIKE", likeCenterX, likeCenterY + 1);
   ctx.restore();
 
-  // Sparkle burst when LIKE is clicked
   if (progressRatio >= 0.32 && progressRatio <= 0.52) {
     const burstP = (progressRatio - 0.32) / 0.2;
     for (let s = 0; s < 4; s++) {
@@ -622,27 +578,12 @@ export function drawFinalTakeAnimatedCtaCard(
     }
   }
 
-  // Draw INSCREVER-SE / INSCRITO 🔔 Button
   ctx.save();
   const subCenterX = subBtnX + subBtnW / 2;
   const subCenterY = subBtnY + subBtnH / 2;
   ctx.translate(subCenterX, subCenterY);
   ctx.scale(subBounce, subBounce);
   ctx.translate(-subCenterX, -subCenterY);
-
-  const subGrad = ctx.createLinearGradient(
-    subBtnX,
-    subBtnY,
-    subBtnX,
-    subBtnY + subBtnH
-  );
-  if (subClicked) {
-    subGrad.addColorStop(0, "#f59e0b");
-    subGrad.addColorStop(1, "#d97706");
-  } else {
-    subGrad.addColorStop(0, "#ef4444");
-    subGrad.addColorStop(1, "#b91c1c");
-  }
 
   drawRoundedRectPath(
     ctx,
@@ -652,7 +593,7 @@ export function drawFinalTakeAnimatedCtaCard(
     subBtnH,
     subBtnH * 0.3
   );
-  ctx.fillStyle = subGrad;
+  ctx.fillStyle = subClicked ? "#d97706" : "#dc2626";
   ctx.fill();
   ctx.lineWidth = 2;
   ctx.strokeStyle = subClicked ? "#fef08a" : "#fca5a5";
@@ -669,7 +610,6 @@ export function drawFinalTakeAnimatedCtaCard(
   );
   ctx.restore();
 
-  // Golden stars around Subscribe button when clicked
   if (progressRatio >= 0.52 && progressRatio <= 0.82) {
     const bellP = (progressRatio - 0.52) / 0.3;
     for (let s = 0; s < 5; s++) {
@@ -707,20 +647,12 @@ export function drawRetentionGoldProgressBar(
 
   ctx.save();
 
-  // Subtle dark track
   ctx.fillStyle = "rgba(2, 6, 23, 0.55)";
   ctx.fillRect(0, y, width, barHeight);
 
-  // Glowing Golden Progress Fill
-  const barGrad = ctx.createLinearGradient(0, y, filledW, y);
-  barGrad.addColorStop(0, "#f59e0b");
-  barGrad.addColorStop(0.7, "#fbbf24");
-  barGrad.addColorStop(1, "#fef08a");
-
-  ctx.fillStyle = barGrad;
+  ctx.fillStyle = "#fbbf24";
   ctx.fillRect(0, y, filledW, barHeight);
 
-  // Glowing Star Tip
   const tipX = Math.min(width - 6, Math.max(6, filledW));
   const tipY = y + barHeight / 2;
   drawMini4PointStar(ctx, tipX, tipY, barHeight * 1.45, "#fef08a");

@@ -238,26 +238,30 @@ export function drawHighRetentionSubtitles(
     ctx.textBaseline = "middle";
 
     const wordWidths = displayWords.map((dw) => ctx.measureText(dw.text).width);
-    const spaceWidth = ctx.measureText(" ").width * 1.35;
+    const spaceWidth = Math.max(
+      baseFontSize * 0.44,
+      ctx.measureText(" ").width * 2.15
+    );
     const totalChunkWidth =
       wordWidths.reduce((a, b) => a + b, 0) +
       spaceWidth * Math.max(0, displayWords.length - 1);
 
     const centerY = height - (width < 800 ? 130 : 96);
 
-    // Draw the exact dark rounded badge box with golden/neon border (matching Screenshot 1!)
+    // Draw the exact dark rounded badge box with golden/neon border (GPU-fast solid shadow, zero CPU shadowBlur!)
     if (palette.hasBox) {
-      const padX = width < 800 ? 28 : 34;
+      const padX = width < 800 ? 30 : 38;
       const padY = width < 800 ? 18 : 22;
-      const boxW = Math.min(width - 40, totalChunkWidth + padX * 2);
+      const boxW = Math.min(width - 36, totalChunkWidth + padX * 2);
       const boxH = baseFontSize + padY * 2;
       const boxX = (width - boxW) / 2;
       const boxY = centerY - boxH / 2;
 
       ctx.save();
-      ctx.shadowColor = "rgba(0, 0, 0, 0.78)";
-      ctx.shadowBlur = 22;
-      ctx.shadowOffsetY = 6;
+      drawRoundedRectPath(ctx, boxX, boxY + 5, boxW, boxH, 20);
+      ctx.fillStyle = "rgba(2, 6, 23, 0.58)";
+      ctx.fill();
+
       drawRoundedRectPath(ctx, boxX, boxY, boxW, boxH, 20);
       ctx.fillStyle = palette.boxBg;
       ctx.fill();
@@ -275,7 +279,7 @@ export function drawHighRetentionSubtitles(
       const wordCenterX = cursorX + wWidth / 2;
 
       ctx.save();
-      const popScale = dw.isCurrent ? 1.1 : 1.0;
+      const popScale = dw.isCurrent ? 1.07 : 1.0;
       ctx.translate(wordCenterX, centerY);
       ctx.scale(popScale, popScale);
       ctx.font = `900 ${baseFontSize}px 'Plus Jakarta Sans', sans-serif`;
@@ -287,9 +291,8 @@ export function drawHighRetentionSubtitles(
         ctx.lineJoin = "round";
         ctx.strokeText(dw.text, 0, 0);
       } else {
-        ctx.shadowColor = "rgba(0, 0, 0, 0.92)";
-        ctx.shadowBlur = 4;
-        ctx.shadowOffsetY = 2;
+        ctx.fillStyle = "rgba(2, 6, 23, 0.92)";
+        ctx.fillText(dw.text, 0, 2.5);
       }
 
       ctx.fillStyle = dw.isCurrent

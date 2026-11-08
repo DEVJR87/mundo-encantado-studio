@@ -268,87 +268,91 @@ export function drawTakeTransitionOverlay(
   width: number,
   height: number,
   progressRatio: number,
-  transitionStyle: TransitionStyleType = "page_turn"
+  transitionStyle: TransitionStyleType = "page_turn",
+  takeIndex = 0,
+  totalTakes = 1
 ): void {
-  const isStart = progressRatio < 0.085;
-  const isEnd = progressRatio > 0.915;
-  if (!isStart && !isEnd) return;
-
-  // intensity: 1.0 right at the take boundary (0.0 or 1.0), 0.0 inside the take
-  const intensity = isStart
-    ? 1 - progressRatio / 0.085
-    : (progressRatio - 0.915) / 0.085;
-
-  ctx.save();
+  // Never show start transition at 00:00 of Take 01, and never show end transition on the final take
+  const allowStart = takeIndex > 0;
+  const allowEnd = takeIndex < totalTakes - 1;
 
   if (transitionStyle === "page_turn") {
-    // Realistic 3D Storybook Page Turn Curl sweeping from right to left
-    // At the end of a take, fold sweeps from right (width) to left (0) as intensity goes 0 -> 1.
-    // At the start of the next take, the turned page finishes sweeping off the left edge as intensity goes 1 -> 0.
-    const foldX = isEnd
-      ? width * (1 - intensity * 0.88)
-      : width * (0.12 - (1 - intensity) * 0.25);
+    // Single, continuous 3D Storybook Page Turn sweeping cleanly from right to left across the take boundary:
+    // - Last 3% of previous take (progressRatio > 0.97): page edge begins curling in on the far right (100% -> 82% width)
+    // - First 5.5% of new take (progressRatio < 0.055): page curls swiftly across and exits off the left edge (82% -> -15% width)
+    // - Crucially: the new take is revealed cleanly on the right of the curl (no yellow fog over the new scene!)
+    const isTurnEnd = allowEnd && progressRatio > 0.97;
+    const isTurnStart = allowStart && progressRatio < 0.055;
+    if (!isTurnEnd && !isTurnStart) return;
 
-    const curlWidth = Math.max(48, width * 0.14 * Math.sin(intensity * Math.PI * 0.85 + 0.15));
+    //overallTurnProgress goes smoothly from 0.0 (right edge) to 1.0 (completely exited off left edge)
+    const overallTurnProgress = isTurnEnd
+      ? ((progressRatio - 0.97) / 0.03) * 0.22
+      : 0.22 + (progressRatio / 0.055) * 0.78;
 
-    // 1. Dark Shadow cast by the turning page onto the scene
+    const foldX = width * (1.02 - overallTurnProgress * 1.18);
+    const curlWidth = Math.max(
+      44,
+      width * 0.11 * Math.sin(overallTurnProgress * Math.PI)
+    );
+
+    ctx.save();
+
+    // 1. Soft Shadow cast immediately to the right of the curling page fold
     const shadowGrad = ctx.createLinearGradient(
-      foldX - curlWidth * 1.4,
-      0,
       foldX,
-      0
-    );
-    shadowGrad.addColorStop(0, "rgba(2, 6, 23, 0)");
-    shadowGrad.addColorStop(1, `rgba(2, 6, 23, ${0.65 * intensity})`);
-    ctx.fillStyle = shadowGrad;
-    ctx.fillRect(Math.max(0, foldX - curlWidth * 1.4), 0, curlWidth * 1.5, height);
-
-    // 2. Turned Page Back / Next Page Reveal Area on the right of foldX
-    if (foldX < width) {
-      const pageBackGrad = ctx.createLinearGradient(foldX, 0, width, height * 0.2);
-      pageBackGrad.addColorStop(0, `rgba(254, 243, 199, ${0.92 * intensity})`);
-      pageBackGrad.addColorStop(0.5, `rgba(253, 230, 138, ${0.75 * intensity})`);
-      pageBackGrad.addColorStop(1, `rgba(120, 53, 15, ${0.65 * intensity})`);
-      ctx.fillStyle = pageBackGrad;
-      ctx.beginPath();
-      ctx.moveTo(foldX, 0);
-      ctx.lineTo(width, 0);
-      ctx.lineTo(width, height);
-      ctx.lineTo(foldX - curlWidth * 0.35, height);
-      ctx.closePath();
-      ctx.fill();
-    }
-
-    // 3. 3D Curved Paper Cylinder Highlight (The physical curling page flap)
-    const flapGrad = ctx.createLinearGradient(
-      foldX - curlWidth * 0.35,
       0,
-      foldX + curlWidth * 0.75,
+      foldX + curlWidth * 1.35,
       0
     );
-    flapGrad.addColorStop(0, "#D97706");
-    flapGrad.addColorStop(0.25, "#FEF3C7");
-    flapGrad.addColorStop(0.55, "#FFFFFF");
-    flapGrad.addColorStop(0.85, "#FDE68A");
+    shadowGrad.addColorStop(0, "rgba(2, 6, 23, 0.48)");
+    shadowGrad.addColorStop(1, "rgba(2, 6, 23, 0)");
+    ctx.fillStyle = shadowGrad;
+    ctx.fillRect(foldX, 0, curlWidth * 1.35, height);
+
+    // 2. 3D Curved Paper Cylinder Highlight (The physical curling page flap)
+    const flapLeft = foldX - curlWidth * 0.65;
+    const flapRight = foldX + curlWidth * 0.35;
+    const flapGrad = ctx.createLinearGradient(flapLeft, 0, flapRight, 0);
+    flapGrad.addColorStop(0, "#B45309");
+    flapGrad.addColorStop(0.28, "#FEF3C7");
+    flapGrad.addColorStop(0.6, "#FFFFFF");
+    flapGrad.addColorStop(0.88, "#FDE68A");
     flapGrad.addColorStop(1, "#92400E");
 
     ctx.fillStyle = flapGrad;
     ctx.beginPath();
-    ctx.moveTo(foldX, 0);
-    ctx.lineTo(foldX + curlWidth * 0.75, 0);
-    ctx.lineTo(foldX + curlWidth * 0.4, height);
-    ctx.lineTo(foldX - curlWidth * 0.35, height);
+    ctx.moveTo(flapLeft, 0);
+    ctx.lineTo(flapRight, 0);
+    ctx.lineTo(flapRight - curlWidth * 0.2, height);
+    ctx.lineTo(flapLeft - curlWidth * 0.2, height);
     ctx.closePath();
     ctx.fill();
 
     // Golden Book Page Edge Line
-    ctx.strokeStyle = `rgba(245, 158, 11, ${Math.min(1, intensity * 1.2)})`;
-    ctx.lineWidth = 3;
+    ctx.strokeStyle = "rgba(245, 158, 11, 0.9)";
+    ctx.lineWidth = 2.5;
     ctx.beginPath();
-    ctx.moveTo(foldX, 0);
-    ctx.lineTo(foldX - curlWidth * 0.35, height);
+    ctx.moveTo(flapRight, 0);
+    ctx.lineTo(flapRight - curlWidth * 0.2, height);
     ctx.stroke();
-  } else if (transitionStyle === "glitch_flash") {
+
+    ctx.restore();
+    return;
+  }
+
+  const isStart = allowStart && progressRatio < 0.065;
+  const isEnd = allowEnd && progressRatio > 0.935;
+  if (!isStart && !isEnd) return;
+
+  // intensity: 1.0 right at the take boundary (0.0 or 1.0), 0.0 inside the take
+  const intensity = isStart
+    ? 1 - progressRatio / 0.065
+    : (progressRatio - 0.935) / 0.065;
+
+  ctx.save();
+
+  if (transitionStyle === "glitch_flash") {
     // High-energy Shorts Glitch: horizontal scanline slices + chromatic RGB bars + flash
     const sliceCount = 7;
     const sliceH = height / sliceCount;

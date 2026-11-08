@@ -197,7 +197,7 @@ async function generateWithResilience(params) {
           }
           const isTransient = msg.includes("503") || msg.includes("UNAVAILABLE") || msg.includes("429") || msg.includes("overloaded") || msg.includes("high demand");
           if (isTransient && attempt < maxRetries) {
-            const waitMs = msg.includes("429") ? 2500 : attempt * 1500;
+            const waitMs = msg.includes("429") ? 4500 * attempt : attempt * 1500;
             await new Promise((r) => setTimeout(r, waitMs));
             continue;
           }
@@ -225,8 +225,8 @@ function formatApiErrorResponse(error, defaultMessage) {
     return {
       status: 429,
       body: {
-        error: "\u26A0\uFE0F Limite de Cota/Cr\xE9ditos Atingido na API (C\xF3digo 429): Aguarde alguns instantes ou adicione outra chave na rota\xE7\xE3o.",
-        creditDepleted: true
+        error: "\u23F3 Limite de velocidade por minuto da API atingido (C\xF3digo 429). Aguarde cerca de 15 segundos e continue do pr\xF3ximo take.",
+        creditDepleted: false
       }
     };
   }

@@ -209,7 +209,7 @@ async function generateWithResilience(params: {
             msg.includes("high demand");
 
           if (isTransient && attempt < maxRetries) {
-            const waitMs = msg.includes("429") ? 2500 : attempt * 1500;
+            const waitMs = msg.includes("429") ? 4500 * attempt : attempt * 1500;
             await new Promise((r) => setTimeout(r, waitMs));
             continue;
           }
@@ -249,8 +249,8 @@ function formatApiErrorResponse(
       status: 429,
       body: {
         error:
-          "⚠️ Limite de Cota/Créditos Atingido na API (Código 429): Aguarde alguns instantes ou adicione outra chave na rotação.",
-        creditDepleted: true,
+          "⏳ Limite de velocidade por minuto da API atingido (Código 429). Aguarde cerca de 15 segundos e continue do próximo take.",
+        creditDepleted: false,
       },
     };
   }

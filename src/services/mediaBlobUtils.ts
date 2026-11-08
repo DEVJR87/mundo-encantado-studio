@@ -1,4 +1,5 @@
 import { FlowTake } from "../data/initialProjects";
+import { trackApiResponseCost } from "./creditBalanceTracker";
 
 // Converts a recorded WebM Blob into a persistent data:video/webm;base64,... URL so IndexedDB keeps the final compiled movie across page reloads
 export function blobToDataUrl(blob: Blob): Promise<string> {
@@ -80,7 +81,7 @@ export function isRealRenderedThumbnail(url?: string | null): boolean {
   return url.startsWith("data:image/");
 }
 
-// Unified helper to detect 402/429 Gemini API credit/quota depletion across all components
+// Unified helper to detect true 402 Gemini API prepayment credit depletion (never confuse transient 429 RPM rate-limits with zero balance)
 export function isCreditDepletionError(
   status: number,
   resultOrError: any
@@ -91,13 +92,10 @@ export function isCreditDepletionError(
   const lower = errText.toLowerCase();
   return (
     status === 402 ||
-    status === 429 ||
     Boolean(resultOrError?.creditDepleted) ||
     lower.includes("402") ||
-    lower.includes("saldo de créditos") ||
-    lower.includes("prepayment credits") ||
-    lower.includes("resource_exhausted") ||
-    lower.includes("cota gratuita")
+    lower.includes("saldo de créditos esgotado") ||
+    lower.includes("prepayment credits")
   );
 }
 
@@ -107,7 +105,9 @@ export async function parseApiJsonResponse<T = any>(
 ): Promise<T> {
   const rawText = await response.text();
   try {
-    return JSON.parse(rawText) as T;
+    const parsed = JSON.parse(rawText) as T;
+    trackApiResponseCost(response.url, response.ok, parsed);
+    return parsed;
   } catch {
     const snippet = rawText.replace(/<[^>]*>/g, " ").trim().slice(0, 140);
     return {
