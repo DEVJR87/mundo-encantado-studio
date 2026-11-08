@@ -84,12 +84,12 @@ export function isRealRenderedThumbnail(url?: string | null): boolean {
 export function isCreditDepletionError(
   status: number,
   resultOrError: any
-): { isDepleted: boolean; message: string } {
+): boolean {
   const errText = String(
     resultOrError?.error || resultOrError?.message || ""
   ).trim();
   const lower = errText.toLowerCase();
-  const isDepleted =
+  return (
     status === 402 ||
     status === 429 ||
     Boolean(resultOrError?.creditDepleted) ||
@@ -97,14 +97,26 @@ export function isCreditDepletionError(
     lower.includes("saldo de créditos") ||
     lower.includes("prepayment credits") ||
     lower.includes("resource_exhausted") ||
-    lower.includes("cota gratuita");
+    lower.includes("cota gratuita")
+  );
+}
 
-  return {
-    isDepleted,
-    message:
-      errText ||
-      "⚠️ Saldo de Créditos da API Google Gemini esgotado (Erro 402/429). Recarregue os créditos em aistudio.google.com/billing ou adicione novas chaves no Vercel.",
-  };
+// Safely parses JSON from API responses so HTML/plain-text server errors never crash with "Unexpected token 'A'"
+export async function parseApiJsonResponse<T = any>(
+  response: Response
+): Promise<T> {
+  const rawText = await response.text();
+  try {
+    return JSON.parse(rawText) as T;
+  } catch {
+    const snippet = rawText.replace(/<[^>]*>/g, " ").trim().slice(0, 140);
+    return {
+      success: false,
+      error: `Erro no servidor da API (HTTP ${response.status}): ${
+        snippet || "Resposta inválida do servidor."
+      }`,
+    } as unknown as T;
+  }
 }
 
 // Unified helper to resolve a video Blob from either an in-memory Blob or a persisted data:/blob: URL
@@ -122,6 +134,3 @@ export async function resolveProjectVideoBlob(
   } catch {}
   return null;
 }
-
-
-

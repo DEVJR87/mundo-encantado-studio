@@ -59,6 +59,7 @@ import {
 import {
   isCreditDepletionError,
   isRealRenderedThumbnail,
+  parseApiJsonResponse,
 } from "./services/mediaBlobUtils";
 import {
   loadDiscordWebhookConfig,
@@ -543,7 +544,7 @@ export default function App() {
           tema: projToRender.tema,
         }),
       });
-      const result = await response.json();
+      const result = await parseApiJsonResponse(response);
       if (!response.ok || !result.imageUrl) {
         inspectResultForCreditAlert(response.status, result);
         throw new Error(
@@ -634,7 +635,7 @@ export default function App() {
           excludeTopics,
         }),
       });
-      const result = await response.json();
+      const result = await parseApiJsonResponse(response);
       if (!response.ok || !result.success) {
         inspectResultForCreditAlert(response.status, result);
         throw new Error(
@@ -700,7 +701,7 @@ export default function App() {
         }),
       });
 
-      const result = await response.json();
+      const result = await parseApiJsonResponse(response);
       if (!response.ok || !result.success) {
         inspectResultForCreditAlert(response.status, result);
         throw new Error(
@@ -733,7 +734,7 @@ export default function App() {
               tema: cleanTema,
             }),
           });
-          const thumbJson = await thumbResp.json();
+          const thumbJson = await parseApiJsonResponse(thumbResp);
           if (thumbResp.ok && thumbJson?.imageUrl) {
             initialThumbUrl = thumbJson.imageUrl;
           }
@@ -798,7 +799,7 @@ export default function App() {
           takes: currentProject.takes,
         }),
       });
-      const result = await response.json();
+      const result = await parseApiJsonResponse(response);
       if (!response.ok || !result.success || !result.seo) {
         inspectResultForCreditAlert(response.status, result);
         throw new Error(result.error || "Não foi possível turbinar o SEO.");
@@ -856,7 +857,7 @@ export default function App() {
             isThumbnail: true,
           }),
         });
-        const renderJson = await renderResp.json();
+        const renderJson = await parseApiJsonResponse(renderResp);
         if (renderResp.ok && renderJson.imageUrl) {
           thumbUrlToUse = renderJson.imageUrl;
           setProjects((prev) =>

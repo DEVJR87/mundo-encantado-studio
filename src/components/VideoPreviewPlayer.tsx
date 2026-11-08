@@ -40,6 +40,7 @@ import {
   isCreditDepletionError,
   isRealRenderedThumbnail,
   loadImageElementSafe,
+  parseApiJsonResponse,
   resolveOptimalVeoDurationSeconds,
   resolveProjectVideoBlob,
   shouldUseNativeVeoAudio,
@@ -482,7 +483,7 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
         }),
       });
 
-      const result = await response.json();
+      const result = await parseApiJsonResponse(response);
       if (!response.ok || !result.audioDataUrl) {
         checkResponseForCreditDepletion(response.status, result);
         throw new Error(result.error || "Erro ao sintetizar voz PT-BR.");
@@ -523,7 +524,7 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
         }),
       });
 
-      const result = await response.json();
+      const result = await parseApiJsonResponse(response);
       if (!response.ok || !result.imageUrl) {
         checkResponseForCreditDepletion(response.status, result);
         throw new Error(result.error || "Erro ao renderizar cena 3D.");
@@ -572,7 +573,7 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
         }),
       });
 
-      const result = await response.json();
+      const result = await parseApiJsonResponse(response);
       if (!response.ok || !result.videoDataUrl) {
         checkResponseForCreditDepletion(response.status, result);
         throw new Error(
@@ -708,7 +709,7 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
               tema: project.tema,
             }),
           });
-          const thumbJson = await thumbResp.json();
+          const thumbJson = await parseApiJsonResponse(thumbResp);
           if (thumbResp.ok && thumbJson?.imageUrl) {
             effectiveThumbUrl = thumbJson.imageUrl;
             onUpdateThumbnailUrl?.(thumbJson.imageUrl);
@@ -806,7 +807,7 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
               tema: project.tema,
             }),
           });
-          const thumbJson = await thumbResp.json();
+          const thumbJson = await parseApiJsonResponse(thumbResp);
           if (thumbResp.ok && thumbJson?.imageUrl) {
             activeThumbUrl = thumbJson.imageUrl;
             onUpdateThumbnailUrl?.(thumbJson.imageUrl);
@@ -1163,7 +1164,7 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
         }),
       });
 
-      const result = await response.json();
+      const result = await parseApiJsonResponse(response);
       if (!response.ok || !result.success) {
         checkResponseForCreditDepletion(response.status, result);
         throw new Error(
@@ -1287,7 +1288,7 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
               isThumbnail: true,
             }),
           });
-          const thumbJson = await thumbResp.json();
+          const thumbJson = await parseApiJsonResponse(thumbResp);
           if (thumbResp.ok && thumbJson.imageUrl) {
             effectiveThumbUrl = thumbJson.imageUrl;
             thumbWasJustGenerated = true;

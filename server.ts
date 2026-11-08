@@ -8,7 +8,6 @@ import {
   scheduleSavePersistentMediaCache,
   scheduleSavePersistentVeoCache,
 } from "./src/services/serverDiskCache";
-import { MASCOTE_OFICIAL_PROMPT } from "./src/data/initialProjects";
 
 dotenv.config();
 
@@ -263,7 +262,8 @@ function formatApiErrorResponse(
   };
 }
 
-const MASCOTE_PROMPT_FIXO = MASCOTE_OFICIAL_PROMPT;
+const MASCOTE_PROMPT_FIXO =
+  '3D Pixar/Disney animation style, cute 6-year-old boy with voluminous messy dark brown curly hair, big expressive brown eyes, rosy cheeks, wide joyful smile, wearing a bright yellow t-shirt with an orange collar and the colorful 3D text logo "Mundo Encantado" printed on the chest, warm cinematic lighting, vibrant colors, 8k';
 
 function deriveImpactCoverTitlePtbr(
   tema: string,
@@ -1301,7 +1301,8 @@ Regras obrigatórias:
 
 async function startServer() {
   if (process.env.NODE_ENV !== "production") {
-    const { createServer: createViteServer } = await import("vite");
+    const viteModuleId = "vite";
+    const { createServer: createViteServer } = await import(viteModuleId);
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: "spa",
