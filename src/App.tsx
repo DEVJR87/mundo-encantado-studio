@@ -25,6 +25,7 @@ import {
   INITIAL_YOUSTORY_PROJECTS,
   MASCOTE_OFICIAL_PROMPT,
   ModelNumber,
+  OFFICIAL_CHANNEL_LOGO_URL,
   PIXAR_THUMBNAILS,
   PostProductionConfig,
   YouStoryProduction,
@@ -1021,9 +1022,14 @@ export default function App() {
             e.preventDefault();
             setActiveTab("bloco2_roteiro");
           }}
-          className="text-lg font-extrabold tracking-tight bg-gradient-to-r from-amber-300 via-amber-400 to-yellow-200 bg-clip-text text-transparent whitespace-nowrap shrink-0 font-display transition-opacity duration-150 hover:opacity-90"
+          className="inline-flex items-center gap-2.5 text-lg font-extrabold tracking-tight bg-gradient-to-r from-amber-300 via-amber-400 to-yellow-200 bg-clip-text text-transparent whitespace-nowrap shrink-0 font-display transition-opacity duration-150 hover:opacity-90"
         >
-          Mundo Encantado · YouStoryAI
+          <img
+            src={OFFICIAL_CHANNEL_LOGO_URL}
+            alt="Logo Mundo Encantado"
+            className="w-8 h-8 rounded-full object-cover ring-2 ring-amber-400/80 shadow-[0_0_12px_rgba(251,191,36,0.45)] shrink-0"
+          />
+          <span>Mundo Encantado · YouStoryAI</span>
         </a>
 
         <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-400">

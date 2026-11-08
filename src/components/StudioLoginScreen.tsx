@@ -9,7 +9,10 @@ import {
   Eye,
   EyeOff,
 } from "lucide-react";
-import { PIXAR_THUMBNAILS } from "../data/initialProjects";
+import {
+  OFFICIAL_CHANNEL_LOGO_URL,
+  PIXAR_THUMBNAILS,
+} from "../data/initialProjects";
 
 interface StudioLoginScreenProps {
   expectedPassword?: string;
@@ -50,8 +53,12 @@ export const StudioLoginScreen: React.FC<StudioLoginScreenProps> = ({
         {/* Left Column: Studio Showcase */}
         <div className="lg:col-span-6 relative flex flex-col justify-between p-8 lg:p-10 bg-slate-950/90 border-b lg:border-b-0 lg:border-r border-white/[0.08]">
           <div className="space-y-4">
-            <div className="flex items-center gap-2 text-amber-400 font-bold text-sm tracking-tight font-display">
-              <Sparkles className="w-4 h-4" />
+            <div className="flex items-center gap-2.5 text-amber-400 font-bold text-sm tracking-tight font-display">
+              <img
+                src={OFFICIAL_CHANNEL_LOGO_URL}
+                alt="Logo Mundo Encantado"
+                className="w-8 h-8 rounded-full object-cover ring-2 ring-amber-400/80 shadow-md shrink-0"
+              />
               <span>MUNDO ENCANTADO · YOUSTORYAI</span>
             </div>
 

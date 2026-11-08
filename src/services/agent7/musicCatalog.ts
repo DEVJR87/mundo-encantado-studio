@@ -329,12 +329,14 @@ export function triggerPolyphonicMusicStep(
   audioCtx: AudioContext,
   destNode: AudioNode,
   theme: MusicThemeDefinition,
-  stepIndex: number
+  stepIndex: number,
+  gainMultiplier = 1.0
 ): void {
   try {
     const now = audioCtx.currentTime;
     const freq = theme.notes[stepIndex % theme.notes.length];
     const dur = theme.noteDurationSec;
+    const effectiveGain = Math.max(0.01, theme.gainLevel * gainMultiplier);
 
     // 1. Warm Plucked/Music-Box Melody Note + Soft Octave Shimmer
     const melOsc = audioCtx.createOscillator();
@@ -352,15 +354,15 @@ export function triggerPolyphonicMusicStep(
     melFilter.frequency.setValueAtTime(1950, now);
 
     melGain.gain.setValueAtTime(0.0001, now);
-    melGain.gain.linearRampToValueAtTime(theme.gainLevel, now + 0.025);
+    melGain.gain.linearRampToValueAtTime(effectiveGain, now + 0.025);
     melGain.gain.exponentialRampToValueAtTime(
-      theme.gainLevel * 0.38,
+      effectiveGain * 0.38,
       now + dur * 0.45
     );
     melGain.gain.exponentialRampToValueAtTime(0.0001, now + dur * 1.35);
 
     const shimmerGain = audioCtx.createGain();
-    shimmerGain.gain.setValueAtTime(0.18, now);
+    shimmerGain.gain.setValueAtTime(0.18 * gainMultiplier, now);
 
     melOsc.connect(melFilter);
     shimmerOsc.connect(shimmerGain);
@@ -391,7 +393,7 @@ export function triggerPolyphonicMusicStep(
         chordFilter.frequency.setValueAtTime(1350, now);
 
         const level =
-          idx === 0 ? theme.gainLevel * 0.72 : theme.gainLevel * 0.34;
+          idx === 0 ? effectiveGain * 0.72 : effectiveGain * 0.34;
         const startAt = now + idx * 0.03;
         const holdDur = dur * 3.2;
 

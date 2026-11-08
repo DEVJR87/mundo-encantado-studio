@@ -39,3 +39,14 @@ export {
 } from "./agent7/sfxCatalog";
 
 export { drawProceduralAnimated3DScene } from "./agent7/proceduralPuppetRenderer";
+
+export {
+  WATERMARK_POSITION_OPTIONS,
+  getCachedOfficialChannelLogo,
+  preloadOfficialChannelLogo,
+  drawCinematicLensAndGodRays,
+  drawOfficialChannelLogoWatermark,
+  drawCharacterIntroLowerThird,
+  drawFinalTakeAnimatedCtaCard,
+  drawRetentionGoldProgressBar,
+} from "./agent7/studioBroadcastOverlays";

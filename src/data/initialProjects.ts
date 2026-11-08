@@ -56,6 +56,8 @@ export type MusicMoodType =
   | "little_hero"
   | "none";
 
+export type WatermarkPositionType = "top_right" | "top_left" | "off";
+
 export interface PostProductionConfig {
   subtitleStyle: SubtitleStyleType;
   magicParticles: boolean;
@@ -65,6 +67,12 @@ export interface PostProductionConfig {
   bgMusicMood: MusicMoodType;
   cameraMotion: "dynamic_3d" | "gentle_float";
   variationSeed?: number;
+  watermarkPosition?: WatermarkPositionType;
+  cinematicGodRays?: boolean;
+  characterLowerThird?: boolean;
+  animatedCtaCard?: boolean;
+  retentionProgressBar?: boolean;
+  autoMusicDucking?: boolean;
 }
 
 export interface CharacterSheet {
@@ -114,6 +122,9 @@ export interface YouStoryProduction {
   };
 }
 
+export const OFFICIAL_CHANNEL_LOGO_URL =
+  "/assets/aistudio/logo_mundo_encantado_da16a7f8.png";
+
 export const DEFAULT_POST_PRODUCTION: PostProductionConfig = {
   subtitleStyle: "none",
   magicParticles: true,
@@ -123,6 +134,12 @@ export const DEFAULT_POST_PRODUCTION: PostProductionConfig = {
   bgMusicMood: "auto_smart",
   cameraMotion: "dynamic_3d",
   variationSeed: 1,
+  watermarkPosition: "top_right",
+  cinematicGodRays: true,
+  characterLowerThird: true,
+  animatedCtaCard: true,
+  retentionProgressBar: true,
+  autoMusicDucking: true,
 };
 
 export const MASCOTE_OFICIAL_PROMPT =

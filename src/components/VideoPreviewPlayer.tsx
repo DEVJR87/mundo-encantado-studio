@@ -28,6 +28,7 @@ import {
 import {
   DEFAULT_POST_PRODUCTION,
   FlowTake,
+  OFFICIAL_CHANNEL_LOGO_URL,
   PostProductionConfig,
   YouStoryProduction,
 } from "../data/initialProjects";
@@ -48,21 +49,29 @@ import {
 } from "../services/mediaBlobUtils";
 import {
   computeDynamicCameraTransform,
+  drawCharacterIntroLowerThird,
+  drawCinematicLensAndGodRays,
   drawContextualParticles,
+  drawFinalTakeAnimatedCtaCard,
   drawHighRetentionSubtitles,
+  drawOfficialChannelLogoWatermark,
   drawProceduralAnimated3DScene,
+  drawRetentionGoldProgressBar,
   drawTakeTransitionOverlay,
   EMOTION_KEYWORDS,
+  getCachedOfficialChannelLogo,
   getSubtitleBadgePalette,
   MUSIC_MOOD_OPTIONS,
   PARTICLE_STYLE_OPTIONS,
   playLiveMusicThemeSample,
   playLiveTransitionSfxSample,
+  preloadOfficialChannelLogo,
   resolveMusicThemeForProject,
   SUBTITLE_STYLE_OPTIONS,
   TRANSITION_STYLE_OPTIONS,
   triggerContextualTakeSFX,
   triggerPolyphonicMusicStep,
+  WATERMARK_POSITION_OPTIONS,
 } from "../services/agent7FinishingEngine";
 import {
   isValidDiscordWebhookUrl,
@@ -274,10 +283,21 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
   };
 
   useEffect(() => {
+    preloadOfficialChannelLogo().then(() => {
+      if (!isAssemblingWebmRef.current) {
+        drawCanvasFrame(0);
+      }
+    });
+  }, []);
+
+  useEffect(() => {
     setShowRenderConfirm(false);
     setAssembledVideoBlob(null);
     if (project.postProduction) {
-      setPostConfig(project.postProduction);
+      setPostConfig({
+        ...DEFAULT_POST_PRODUCTION,
+        ...project.postProduction,
+      });
     }
   }, [project.id, project.postProduction]);
 
@@ -306,7 +326,10 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
     overrideTake?: FlowTake,
     overrideImg?: HTMLImageElement | null,
     overrideVideoEl?: HTMLVideoElement | null,
-    overridePostConfig?: PostProductionConfig
+    overridePostConfig?: PostProductionConfig,
+    overrideTakeIndex?: number,
+    overrideOverallRatio?: number,
+    overrideLogoImg?: HTMLImageElement | null
   ) => {
     // Prevent live preview listeners (like Take 1 onTimeUpdate) from overwriting the recording canvas
     if (isAssemblingWebmRef.current && !overrideTake) return;
@@ -320,6 +343,14 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
     const imgToDraw =
       overrideImg !== undefined ? overrideImg : imageRef.current;
     const activeCfg = overridePostConfig || postConfig;
+    const effectiveTakeIdx =
+      overrideTakeIndex !== undefined ? overrideTakeIndex : activeTakeIndex;
+    const totalTakesCount = Math.max(project.takes.length, 1);
+    const effectiveOverallRatio =
+      overrideOverallRatio !== undefined
+        ? overrideOverallRatio
+        : (effectiveTakeIdx + progressRatio) / totalTakesCount;
+    const activeLogoImg = overrideLogoImg || getCachedOfficialChannelLogo();
 
     const width = canvas.width;
     const height = canvas.height;
@@ -369,6 +400,16 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
       ctx.fillRect(0, 0, width, height);
     }
 
+    // 2B. Cinematic 3D Lens Finish: Volumetric Golden Sunbeams ("God Rays") + Soft Studio Vignette
+    drawCinematicLensAndGodRays(
+      ctx,
+      width,
+      height,
+      progressRatio,
+      activeCfg.colorGrading,
+      activeCfg.cinematicGodRays ?? true
+    );
+
     // 3. Contextual & Varied Particles (4-Point Golden Stars, Celestial Orbs, Joyful Confetti)
     drawContextualParticles(
       ctx,
@@ -380,6 +421,47 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
       activeCfg
     );
 
+    // 3B. Official Channel Logo Watermark ("TV Bug" — Mundo Encantado Official Emblem)
+    // Drawn on all takes except the final take when the top CTA card is active so they never overlap
+    const isFinalTakeWithCta =
+      effectiveTakeIdx === project.takes.length - 1 &&
+      (activeCfg.animatedCtaCard ?? true);
+    if (!isFinalTakeWithCta) {
+      drawOfficialChannelLogoWatermark(
+        ctx,
+        width,
+        height,
+        progressRatio,
+        activeCfg.watermarkPosition || "top_right",
+        activeLogoImg
+      );
+    }
+
+    // 3C. Character Intro Lower Third (Golden Parchment Badge with Logo on Take 01/02)
+    drawCharacterIntroLowerThird(
+      ctx,
+      width,
+      height,
+      progressRatio,
+      takeToDraw,
+      effectiveTakeIdx,
+      project.takes.length,
+      project.tema,
+      activeLogoImg,
+      activeCfg.characterLowerThird ?? true
+    );
+
+    // 3D. Final Take Animated 3D CTA Card (Official Channel Logo + LIKE 👍 + INSCREVER-SE 🔔)
+    drawFinalTakeAnimatedCtaCard(
+      ctx,
+      width,
+      height,
+      progressRatio,
+      effectiveTakeIdx === project.takes.length - 1,
+      activeLogoImg,
+      activeCfg.animatedCtaCard ?? true
+    );
+
     // 4. High-Retention Subtitles (Pop/Bounce, Emotion Colors & Automatic Emojis when enabled)
     drawHighRetentionSubtitles(
       ctx,
@@ -388,6 +470,15 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
       progressRatio,
       takeToDraw,
       activeCfg.subtitleStyle
+    );
+
+    // 4B. Golden Retention Progress Bar along the bottom edge
+    drawRetentionGoldProgressBar(
+      ctx,
+      width,
+      height,
+      effectiveOverallRatio,
+      activeCfg.retentionProgressBar ?? true
     );
 
     // 5. Dynamic Take Transition Overlay (Page Turn, Glitch Flash, Magic Flash, Circle Iris, Starlight Curtain, etc.)
@@ -874,11 +965,12 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
       }
       const destNode = audioCtx.createMediaStreamDestination();
 
-      // PRE-DECODE ALL IMAGES AND WAV VOICEOVERS BEFORE STARTING MEDIARECORDER
+      // PRE-DECODE ALL IMAGES, CHANNEL LOGO AND WAV VOICEOVERS BEFORE STARTING MEDIARECORDER
       // This eliminates all network fetch / decode stalls between takes and prevents voice repetition or truncation.
       setBuildStepText(
-        "Preparando e sincronizando áudios e cenas 3D antes da gravação contínua..."
+        "Preparando e sincronizando áudios, logo oficial e cenas 3D antes da gravação contínua..."
       );
+      const preloadedLogoImg = await preloadOfficialChannelLogo();
       const preloadedThumbImg =
         includeThumbIntroFrame && activeThumbUrl
           ? await loadImageElementSafe(activeThumbUrl)
@@ -1107,17 +1199,28 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
         const takeStartPerf = performance.now();
         const stepIntervalMs = (activeMusicTheme?.frameStep || 12) * 33;
         let nextMusicAtMs = 0;
+        const autoDuckEnabled = activeCfg.autoMusicDucking ?? true;
 
         while (true) {
           const elapsedMs = performance.now() - takeStartPerf;
           const ratio = Math.min(elapsedMs / Math.max(takeDurationMs, 1000), 1);
 
           if (audioCtx && activeMusicTheme && elapsedMs >= nextMusicAtMs) {
+            // Studio Auto-Ducking: Full music presence during take transition & breathing tail, 38% softer while voice speaks
+            const isDuringTransitionOrTail =
+              elapsedMs < 240 || elapsedMs > takeDurationMs - 360;
+            const duckMultiplier = autoDuckEnabled
+              ? isDuringTransitionOrTail
+                ? 1.12
+                : 0.62
+              : 1.0;
+
             triggerPolyphonicMusicStep(
               audioCtx,
               destNode,
               activeMusicTheme,
-              musicStepCount++
+              musicStepCount++,
+              duckMultiplier
             );
             nextMusicAtMs += stepIntervalMs;
           }
@@ -1135,7 +1238,10 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
             take,
             loadedImg,
             movingVideoEl,
-            activeCfg
+            activeCfg,
+            tIdx,
+            overallRatio,
+            preloadedLogoImg
           );
           if (typeof videoTrack?.requestFrame === "function") {
             try {
@@ -2639,6 +2745,143 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
               {includeThumbIntroFrame
                 ? "🖼️ Capa no Short Ativada"
                 : "Capa no Short Desativada"}
+            </button>
+          </div>
+        </div>
+
+        {/* Acabamento Broadcast & Identidade Oficial do Canal (Logo Mundo Encantado + Camadas 3D de Estúdio) */}
+        <div className="p-3.5 rounded-2xl bg-slate-950/75 border border-amber-500/20 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <img
+                src={OFFICIAL_CHANNEL_LOGO_URL}
+                alt="Logo Mundo Encantado"
+                className="w-8 h-8 rounded-full object-cover ring-2 ring-amber-400/80 shadow-md shrink-0"
+              />
+              <div>
+                <div className="text-xs font-bold text-amber-300">
+                  Acabamento de Estúdio & Marca d'Água Oficial ("Mundo Encantado")
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  Logo oficial no vídeo, iluminação volumétrica 3D, tarja de personagens, Card 3D Like/Inscrever-se e Auto-Ducking
+                </div>
+              </div>
+            </div>
+
+            <div className="w-full sm:w-auto min-w-[260px]">
+              <select
+                value={postConfig.watermarkPosition || "top_right"}
+                onChange={(e) =>
+                  setPostConfig((p) => ({
+                    ...p,
+                    watermarkPosition: e.target.value as any,
+                  }))
+                }
+                className="w-full px-3 py-1.5 text-xs bg-slate-900 border border-amber-400/30 rounded-xl text-slate-100 focus:outline-none focus:border-amber-400"
+              >
+                {WATERMARK_POSITION_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 text-[11px]">
+            <button
+              type="button"
+              onClick={() =>
+                setPostConfig((p) => ({
+                  ...p,
+                  cinematicGodRays: !(p.cinematicGodRays ?? true),
+                }))
+              }
+              className={`px-2.5 py-2 rounded-xl border font-semibold transition-all cursor-pointer text-center ${
+                postConfig.cinematicGodRays ?? true
+                  ? "bg-amber-500/15 border-amber-400/70 text-amber-200"
+                  : "bg-slate-900/80 border-white/[0.07] text-slate-400"
+              }`}
+            >
+              {postConfig.cinematicGodRays ?? true
+                ? "☀️ Luz Solar 3D & Vinheta: ON"
+                : "Luz Solar 3D: OFF"}
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                setPostConfig((p) => ({
+                  ...p,
+                  characterLowerThird: !(p.characterLowerThird ?? true),
+                }))
+              }
+              className={`px-2.5 py-2 rounded-xl border font-semibold transition-all cursor-pointer text-center ${
+                postConfig.characterLowerThird ?? true
+                  ? "bg-amber-500/15 border-amber-400/70 text-amber-200"
+                  : "bg-slate-900/80 border-white/[0.07] text-slate-400"
+              }`}
+            >
+              {postConfig.characterLowerThird ?? true
+                ? "📜 Tarja de Personagem: ON"
+                : "Tarja de Personagem: OFF"}
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                setPostConfig((p) => ({
+                  ...p,
+                  animatedCtaCard: !(p.animatedCtaCard ?? true),
+                }))
+              }
+              className={`px-2.5 py-2 rounded-xl border font-semibold transition-all cursor-pointer text-center ${
+                postConfig.animatedCtaCard ?? true
+                  ? "bg-amber-500/15 border-amber-400/70 text-amber-200"
+                  : "bg-slate-900/80 border-white/[0.07] text-slate-400"
+              }`}
+            >
+              {postConfig.animatedCtaCard ?? true
+                ? "🔔 Card 3D Like/Inscrever: ON"
+                : "Card 3D Final: OFF"}
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                setPostConfig((p) => ({
+                  ...p,
+                  retentionProgressBar: !(p.retentionProgressBar ?? true),
+                }))
+              }
+              className={`px-2.5 py-2 rounded-xl border font-semibold transition-all cursor-pointer text-center ${
+                postConfig.retentionProgressBar ?? true
+                  ? "bg-amber-500/15 border-amber-400/70 text-amber-200"
+                  : "bg-slate-900/80 border-white/[0.07] text-slate-400"
+              }`}
+            >
+              {postConfig.retentionProgressBar ?? true
+                ? "⭐ Barra de Retenção: ON"
+                : "Barra de Retenção: OFF"}
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                setPostConfig((p) => ({
+                  ...p,
+                  autoMusicDucking: !(p.autoMusicDucking ?? true),
+                }))
+              }
+              className={`px-2.5 py-2 rounded-xl border font-semibold transition-all cursor-pointer text-center ${
+                postConfig.autoMusicDucking ?? true
+                  ? "bg-emerald-500/15 border-emerald-400/70 text-emerald-200"
+                  : "bg-slate-900/80 border-white/[0.07] text-slate-400"
+              }`}
+            >
+              {postConfig.autoMusicDucking ?? true
+                ? "🎚️ Auto-Ducking Voz/Música: ON"
+                : "Auto-Ducking: OFF"}
             </button>
           </div>
         </div>
