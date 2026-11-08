@@ -18,6 +18,8 @@ export type ParticleStyleType =
   | "off";
 
 export type TransitionStyleType =
+  | "page_turn"
+  | "glitch_flash"
   | "magic_flash"
   | "circle_iris"
   | "smooth_fade"
@@ -116,7 +118,7 @@ export const DEFAULT_POST_PRODUCTION: PostProductionConfig = {
   subtitleStyle: "none",
   magicParticles: true,
   particleStyle: "auto_context",
-  transitionStyle: "magic_flash",
+  transitionStyle: "page_turn",
   colorGrading: "pixar_warm",
   bgMusicMood: "auto_smart",
   cameraMotion: "dynamic_3d",

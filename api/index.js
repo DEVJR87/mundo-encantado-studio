@@ -1,4 +1,4 @@
-// server.ts
+// Bundled Vercel Serverless Entrypoint (generated from server.ts)
 import express from "express";
 import path2 from "path";
 import { GoogleGenAI, Type } from "@google/genai";
@@ -696,7 +696,32 @@ app.post("/api/youstory/tts", async (req, res) => {
         error: "N\xE3o foi poss\xEDvel gerar o \xE1udio neste instante."
       });
     }
-    const audioDataUrl = `data:audio/wav;base64,${base64Audio}`;
+    const rawBuf = Buffer.from(base64Audio, "base64");
+    let wavBase64 = base64Audio;
+    if (rawBuf.length > 44 && rawBuf.subarray(0, 4).toString("ascii") !== "RIFF") {
+      const sampleRate = 24e3;
+      const numChannels = 1;
+      const bitsPerSample = 16;
+      const byteRate = sampleRate * numChannels * bitsPerSample / 8;
+      const blockAlign = numChannels * bitsPerSample / 8;
+      const dataSize = rawBuf.length;
+      const header = Buffer.alloc(44);
+      header.write("RIFF", 0);
+      header.writeUInt32LE(36 + dataSize, 4);
+      header.write("WAVE", 8);
+      header.write("fmt ", 12);
+      header.writeUInt32LE(16, 16);
+      header.writeUInt16LE(1, 20);
+      header.writeUInt16LE(numChannels, 22);
+      header.writeUInt32LE(sampleRate, 24);
+      header.writeUInt32LE(byteRate, 28);
+      header.writeUInt16LE(blockAlign, 32);
+      header.writeUInt16LE(bitsPerSample, 34);
+      header.write("data", 36);
+      header.writeUInt32LE(dataSize, 40);
+      wavBase64 = Buffer.concat([header, rawBuf]).toString("base64");
+    }
+    const audioDataUrl = `data:audio/wav;base64,${wavBase64}`;
     ttsCache.set(cacheKey, audioDataUrl);
     scheduleSavePersistentMediaCache(ttsCache, imageCache);
     return res.json({
@@ -938,7 +963,7 @@ Voc\xEA deve analisar o pedido do usu\xE1rio ("${instruction}") e retornar:
    - subtitleStyle: "retention_pop" (Badge Pop Dourado c/ caixa preta e borda ouro), "big_kids" (Badge Infantil Gigante), "neon_sky_badge" (Badge Neon Celeste), "emerald_kids_badge" (Badge Esmeralda Kids), "parchment_gold" (Badge Pergaminho B\xEDblico), "shorts_impact_3d" (Shorts Impacto 3D), "karaoke_gold" (Karaok\xEA Dourado), "cinema_clean" (Cl\xE1ssico limpo) ou "none" (Sem legenda).
    - magicParticles: true ou false.
    - particleStyle: "auto_context", "gold_stars", "divine_dust", "glowing_hearts", "ocean_bubbles", "musical_notes", "blessing_rain", "celestial_glow", "joyful_confetti" ou "off".
-   - transitionStyle: "magic_flash", "circle_iris", "starlight_curtain", "zoom_punch", "celestial_glow_fade" ou "smooth_fade".
+   - transitionStyle: "page_turn" (Virar P\xE1gina de Livro + Som de Folha), "glitch_flash" (Glitch Digital Curiosidades), "magic_flash", "circle_iris", "starlight_curtain", "zoom_punch", "celestial_glow_fade" ou "smooth_fade".
    - colorGrading: "pixar_warm" (Quente e Dourado), "vibrant_pop" (Ultra Colorido) ou "soft_dream" (Suave Acolhedor).
    - bgMusicMood: "auto_smart", "celestial_harp", "joyful_adventure", "miracle_strings", "heroic_victory", "shepherd_flute", "water_wonder", "gentle_lullaby", "jericho_trumpets", "eden_garden", "ancient_desert", "jesus_piano", "kids_celebration", "bethlehem_stars", "little_hero" ou "none".
    - cameraMotion: "dynamic_3d" (Zoom e Panor\xE2mica Din\xE2mica) ou "gentle_float" (Flutua\xE7\xE3o Suave).

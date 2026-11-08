@@ -25,12 +25,14 @@ export const TRANSITION_STYLE_OPTIONS: Array<{
   id: TransitionStyleType;
   label: string;
 }> = [
-  { id: "magic_flash", label: "✨ Clarão Mágico Dourado (Pixar)" },
+  { id: "page_turn", label: "📖 Virar Página de Livro (Visual + Som)" },
+  { id: "glitch_flash", label: "⚡ Glitch / Flash Curiosidades (Visual + Som)" },
+  { id: "starlight_curtain", label: "💨 Vento Mágico / Cortina Estelar (Whoosh)" },
   { id: "circle_iris", label: "🎯 Íris Circular de Desenho Clássico" },
-  { id: "starlight_curtain", label: "🌟 Cortina de Luz Estelar" },
-  { id: "zoom_punch", label: "🚀 Zoom Dinâmico de Transição" },
+  { id: "magic_flash", label: "✨ Clarão de Varinha Mágica (Pixar)" },
+  { id: "zoom_punch", label: "🚀 Zoom Impacto Dinâmico (Swoosh)" },
   { id: "celestial_glow_fade", label: "☁️ Brilho Celestial Acolhedor" },
-  { id: "smooth_fade", label: "🎬 Passagem Suave Cinematográfica" },
+  { id: "smooth_fade", label: "🎬 Passagem Suave s/ Som Forte" },
 ];
 
 export interface CameraTransformResult {
@@ -266,18 +268,166 @@ export function drawTakeTransitionOverlay(
   width: number,
   height: number,
   progressRatio: number,
-  transitionStyle: TransitionStyleType = "magic_flash"
+  transitionStyle: TransitionStyleType = "page_turn"
 ): void {
-  const isStart = progressRatio < 0.08;
-  const isEnd = progressRatio > 0.94;
+  const isStart = progressRatio < 0.085;
+  const isEnd = progressRatio > 0.915;
   if (!isStart && !isEnd) return;
 
+  // intensity: 1.0 right at the take boundary (0.0 or 1.0), 0.0 inside the take
   const intensity = isStart
-    ? 1 - progressRatio / 0.08
-    : (progressRatio - 0.94) / 0.06;
+    ? 1 - progressRatio / 0.085
+    : (progressRatio - 0.915) / 0.085;
 
   ctx.save();
-  if (transitionStyle === "magic_flash") {
+
+  if (transitionStyle === "page_turn") {
+    // Realistic 3D Storybook Page Turn Curl sweeping from right to left
+    // At the end of a take, fold sweeps from right (width) to left (0) as intensity goes 0 -> 1.
+    // At the start of the next take, the turned page finishes sweeping off the left edge as intensity goes 1 -> 0.
+    const foldX = isEnd
+      ? width * (1 - intensity * 0.88)
+      : width * (0.12 - (1 - intensity) * 0.25);
+
+    const curlWidth = Math.max(48, width * 0.14 * Math.sin(intensity * Math.PI * 0.85 + 0.15));
+
+    // 1. Dark Shadow cast by the turning page onto the scene
+    const shadowGrad = ctx.createLinearGradient(
+      foldX - curlWidth * 1.4,
+      0,
+      foldX,
+      0
+    );
+    shadowGrad.addColorStop(0, "rgba(2, 6, 23, 0)");
+    shadowGrad.addColorStop(1, `rgba(2, 6, 23, ${0.65 * intensity})`);
+    ctx.fillStyle = shadowGrad;
+    ctx.fillRect(Math.max(0, foldX - curlWidth * 1.4), 0, curlWidth * 1.5, height);
+
+    // 2. Turned Page Back / Next Page Reveal Area on the right of foldX
+    if (foldX < width) {
+      const pageBackGrad = ctx.createLinearGradient(foldX, 0, width, height * 0.2);
+      pageBackGrad.addColorStop(0, `rgba(254, 243, 199, ${0.92 * intensity})`);
+      pageBackGrad.addColorStop(0.5, `rgba(253, 230, 138, ${0.75 * intensity})`);
+      pageBackGrad.addColorStop(1, `rgba(120, 53, 15, ${0.65 * intensity})`);
+      ctx.fillStyle = pageBackGrad;
+      ctx.beginPath();
+      ctx.moveTo(foldX, 0);
+      ctx.lineTo(width, 0);
+      ctx.lineTo(width, height);
+      ctx.lineTo(foldX - curlWidth * 0.35, height);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // 3. 3D Curved Paper Cylinder Highlight (The physical curling page flap)
+    const flapGrad = ctx.createLinearGradient(
+      foldX - curlWidth * 0.35,
+      0,
+      foldX + curlWidth * 0.75,
+      0
+    );
+    flapGrad.addColorStop(0, "#D97706");
+    flapGrad.addColorStop(0.25, "#FEF3C7");
+    flapGrad.addColorStop(0.55, "#FFFFFF");
+    flapGrad.addColorStop(0.85, "#FDE68A");
+    flapGrad.addColorStop(1, "#92400E");
+
+    ctx.fillStyle = flapGrad;
+    ctx.beginPath();
+    ctx.moveTo(foldX, 0);
+    ctx.lineTo(foldX + curlWidth * 0.75, 0);
+    ctx.lineTo(foldX + curlWidth * 0.4, height);
+    ctx.lineTo(foldX - curlWidth * 0.35, height);
+    ctx.closePath();
+    ctx.fill();
+
+    // Golden Book Page Edge Line
+    ctx.strokeStyle = `rgba(245, 158, 11, ${Math.min(1, intensity * 1.2)})`;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(foldX, 0);
+    ctx.lineTo(foldX - curlWidth * 0.35, height);
+    ctx.stroke();
+  } else if (transitionStyle === "glitch_flash") {
+    // High-energy Shorts Glitch: horizontal scanline slices + chromatic RGB bars + flash
+    const sliceCount = 7;
+    const sliceH = height / sliceCount;
+    for (let s = 0; s < sliceCount; s++) {
+      const shiftX =
+        ((s % 2 === 0 ? 1 : -1) * (18 + (s * 13) % 34)) * intensity;
+      try {
+        ctx.drawImage(
+          ctx.canvas,
+          0,
+          s * sliceH,
+          width,
+          sliceH,
+          shiftX,
+          s * sliceH,
+          width,
+          sliceH
+        );
+      } catch {}
+      // Neon Cyan / Rose Glitch Bars
+      ctx.fillStyle =
+        s % 2 === 0
+          ? `rgba(56, 189, 248, ${intensity * 0.28})`
+          : `rgba(244, 63, 94, ${intensity * 0.26})`;
+      ctx.fillRect(
+        s % 2 === 0 ? 0 : width * 0.25,
+        s * sliceH + sliceH * 0.2,
+        width * 0.75,
+        sliceH * 0.28
+      );
+    }
+    ctx.fillStyle = `rgba(255, 255, 255, ${intensity * 0.25})`;
+    ctx.fillRect(0, 0, width, height);
+  } else if (transitionStyle === "circle_iris") {
+    // Classic Cartoon Circular Iris closing/opening around center
+    const maxRadius = Math.hypot(width / 2, height / 2) * 1.05;
+    const openRadius = Math.max(12, maxRadius * (1 - intensity * 0.92));
+
+    ctx.fillStyle = `rgba(2, 6, 23, ${Math.min(0.96, 0.45 + intensity * 0.55)})`;
+    ctx.beginPath();
+    ctx.rect(0, 0, width, height);
+    ctx.arc(width / 2, height / 2, openRadius, 0, Math.PI * 2, true);
+    ctx.fill("evenodd");
+
+    // Bright Golden Cartoon Iris Ring
+    ctx.strokeStyle = `rgba(251, 191, 36, ${intensity * 0.9})`;
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.arc(width / 2, height / 2, openRadius, 0, Math.PI * 2);
+    ctx.stroke();
+  } else if (transitionStyle === "starlight_curtain") {
+    // Sweeping Curtain of Golden Starlight & 3D Stars across the viewport
+    const sweepRatio = isEnd
+      ? (progressRatio - 0.915) / 0.085
+      : progressRatio / 0.085;
+    const sweepX = width * sweepRatio;
+    const bandWidth = width * 0.35;
+    const grad = ctx.createLinearGradient(
+      sweepX - bandWidth,
+      0,
+      sweepX + bandWidth,
+      0
+    );
+    grad.addColorStop(0, "rgba(251, 191, 36, 0)");
+    grad.addColorStop(0.5, `rgba(253, 224, 71, ${intensity * 0.65})`);
+    grad.addColorStop(1, "rgba(56, 189, 248, 0)");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, width, height);
+
+    drawFourPointStar(ctx, sweepX, height * 0.25, 20, "#FEF08A");
+    drawFourPointStar(ctx, sweepX - 35, height * 0.5, 26, "#FBBF24");
+    drawFourPointStar(ctx, sweepX + 25, height * 0.75, 18, "#38BDF8");
+  } else if (transitionStyle === "zoom_punch") {
+    ctx.strokeStyle = `rgba(251, 191, 36, ${intensity * 0.75})`;
+    ctx.lineWidth = 24 * intensity;
+    ctx.strokeRect(0, 0, width, height);
+    ctx.fillStyle = `rgba(254, 243, 199, ${intensity * 0.28})`;
+    ctx.fillRect(0, 0, width, height);
+  } else if (transitionStyle === "magic_flash") {
     const grad = ctx.createRadialGradient(
       width / 2,
       height / 2,
@@ -286,31 +436,15 @@ export function drawTakeTransitionOverlay(
       height / 2,
       Math.max(width, height) * 0.7
     );
-    grad.addColorStop(0, `rgba(254, 243, 199, ${intensity * 0.42})`);
-    grad.addColorStop(1, `rgba(245, 158, 11, ${intensity * 0.14})`);
+    grad.addColorStop(0, `rgba(254, 243, 199, ${intensity * 0.55})`);
+    grad.addColorStop(1, `rgba(245, 158, 11, ${intensity * 0.2})`);
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, width, height);
-  } else if (transitionStyle === "circle_iris") {
-    ctx.fillStyle = `rgba(2, 6, 23, ${intensity * 0.55})`;
-    ctx.fillRect(0, 0, width, height);
-  } else if (transitionStyle === "starlight_curtain") {
-    const sweepX = width * (isStart ? progressRatio / 0.08 : (progressRatio - 0.94) / 0.06);
-    const grad = ctx.createLinearGradient(0, 0, width, 0);
-    grad.addColorStop(0, `rgba(251, 191, 36, ${intensity * 0.35})`);
-    grad.addColorStop(1, `rgba(56, 189, 248, ${intensity * 0.25})`);
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, width, height);
-    drawFourPointStar(ctx, sweepX, height * 0.3, 16, "#FDE047");
-    drawFourPointStar(ctx, sweepX, height * 0.7, 14, "#38BDF8");
-  } else if (transitionStyle === "zoom_punch") {
-    ctx.strokeStyle = `rgba(251, 191, 36, ${intensity * 0.5})`;
-    ctx.lineWidth = 14 * intensity;
-    ctx.strokeRect(0, 0, width, height);
   } else if (transitionStyle === "celestial_glow_fade") {
-    ctx.fillStyle = `rgba(186, 230, 253, ${intensity * 0.36})`;
+    ctx.fillStyle = `rgba(186, 230, 253, ${intensity * 0.42})`;
     ctx.fillRect(0, 0, width, height);
   } else {
-    ctx.fillStyle = `rgba(9, 13, 22, ${intensity * 0.42})`;
+    ctx.fillStyle = `rgba(9, 13, 22, ${intensity * 0.48})`;
     ctx.fillRect(0, 0, width, height);
   }
   ctx.restore();

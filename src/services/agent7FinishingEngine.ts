@@ -32,7 +32,10 @@ export {
   drawTakeTransitionOverlay,
 } from "./agent7/particlesAndTransitions";
 
-export { triggerContextualTakeSFX } from "./agent7/sfxCatalog";
+export {
+  triggerContextualTakeSFX,
+  triggerTransitionSFX,
+  playLiveTransitionSfxSample,
+} from "./agent7/sfxCatalog";
 
 export { drawProceduralAnimated3DScene } from "./agent7/proceduralPuppetRenderer";
-

@@ -57,6 +57,7 @@ import {
   MUSIC_MOOD_OPTIONS,
   PARTICLE_STYLE_OPTIONS,
   playLiveMusicThemeSample,
+  playLiveTransitionSfxSample,
   resolveMusicThemeForProject,
   SUBTITLE_STYLE_OPTIONS,
   TRANSITION_STYLE_OPTIONS,
@@ -389,13 +390,13 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
       activeCfg.subtitleStyle
     );
 
-    // 5. Dynamic Take Transition Overlay (Magic Golden Flash, Circle Iris, or Smooth Fade)
+    // 5. Dynamic Take Transition Overlay (Page Turn, Glitch Flash, Magic Flash, Circle Iris, Starlight Curtain, etc.)
     drawTakeTransitionOverlay(
       ctx,
       width,
       height,
       progressRatio,
-      activeCfg.transitionStyle || "magic_flash"
+      activeCfg.transitionStyle || "page_turn"
     );
   };
 
@@ -435,6 +436,11 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
         animFrameRef.current = requestAnimationFrame(step);
       } else {
         if (activeTakeIndex < project.takes.length - 1) {
+          if (soundEffectsEnabled && !isMuted) {
+            playLiveTransitionSfxSample(
+              postConfig.transitionStyle || "page_turn"
+            );
+          }
           setTakeProgress(0);
           onSelectTake(activeTakeIndex + 1);
         } else {
@@ -861,7 +867,52 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
       const videoTrack = canvasStream.getVideoTracks()[0] as any;
       audioCtx = new (window.AudioContext ||
         (window as any).webkitAudioContext)();
+      if (audioCtx.state === "suspended") {
+        try {
+          await audioCtx.resume();
+        } catch {}
+      }
       const destNode = audioCtx.createMediaStreamDestination();
+
+      // PRE-DECODE ALL IMAGES AND WAV VOICEOVERS BEFORE STARTING MEDIARECORDER
+      // This eliminates all network fetch / decode stalls between takes and prevents voice repetition or truncation.
+      setBuildStepText(
+        "Preparando e sincronizando áudios e cenas 3D antes da gravação contínua..."
+      );
+      const preloadedThumbImg =
+        includeThumbIntroFrame && activeThumbUrl
+          ? await loadImageElementSafe(activeThumbUrl)
+          : null;
+
+      const preloadedTakeImages: (HTMLImageElement | null)[] = [];
+      const predecodedTakeAudioBuffers: (AudioBuffer | null)[] = [];
+
+      for (let tIdx = 0; tIdx < project.takes.length; tIdx++) {
+        const take = project.takes[tIdx];
+        const veoUrl = resolvedTakeVeos[tIdx];
+        const imgUrl = resolvedTakeImages[tIdx];
+        const audUrl = resolvedTakeAudios[tIdx] ?? undefined;
+
+        const loadedImg = await loadImageElementSafe(imgUrl);
+        preloadedTakeImages.push(loadedImg);
+
+        const useNativeVeoAudio = shouldUseNativeVeoAudio(
+          take,
+          veoUrl,
+          audUrl,
+          preferVeoNativeAudio
+        );
+
+        let decodedBuf: AudioBuffer | null = null;
+        if (audUrl && !useNativeVeoAudio && audioCtx) {
+          try {
+            const resp = await fetch(audUrl);
+            const arrBuf = await resp.arrayBuffer();
+            decodedBuf = await audioCtx.decodeAudioData(arrBuf.slice(0));
+          } catch {}
+        }
+        predecodedTakeAudioBuffers.push(decodedBuf);
+      }
 
       const activeMusicTheme = resolveMusicThemeForProject(
         project.id,
@@ -897,23 +948,29 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
       });
 
       recorder.start();
+      let lastReportedPct = 0;
 
-      // Optional 0.5s 3D Thumbnail Intro Frame (Forces YouTube Shorts & YouTube Studio to display the 3D Thumbnail with "MUNDO ENCANTADO" logo)
-      if (includeThumbIntroFrame && activeThumbUrl) {
-        const thumbImg = await loadImageElementSafe(activeThumbUrl);
-        if (thumbImg) {
-          const ctx = canvas.getContext("2d");
-          if (ctx) {
-            for (let tf = 0; tf < 14; tf++) {
-              ctx.clearRect(0, 0, canvas.width, canvas.height);
-              ctx.drawImage(thumbImg, 0, 0, canvas.width, canvas.height);
-              if (typeof videoTrack?.requestFrame === "function") {
-                try {
-                  videoTrack.requestFrame();
-                } catch {}
-              }
-              await new Promise((r) => setTimeout(r, 33));
+      // Optional 0.45s 3D Thumbnail Intro Frame (Forces YouTube Shorts & YouTube Studio to display the 3D Thumbnail with "MUNDO ENCANTADO" logo)
+      if (preloadedThumbImg) {
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+          const introDurationMs = 450;
+          const introStart = performance.now();
+          while (performance.now() - introStart < introDurationMs) {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            ctx.drawImage(
+              preloadedThumbImg,
+              0,
+              0,
+              canvas.width,
+              canvas.height
+            );
+            if (typeof videoTrack?.requestFrame === "function") {
+              try {
+                videoTrack.requestFrame();
+              } catch {}
             }
+            await new Promise((r) => setTimeout(r, 33));
           }
         }
       }
@@ -921,8 +978,9 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
       for (let tIdx = 0; tIdx < project.takes.length; tIdx++) {
         const take = project.takes[tIdx];
         const veoUrl = resolvedTakeVeos[tIdx];
-        const imgUrl = resolvedTakeImages[tIdx];
         const audUrl = resolvedTakeAudios[tIdx] ?? undefined;
+        const loadedImg = preloadedTakeImages[tIdx];
+        const predecodedAudioBuffer = predecodedTakeAudioBuffers[tIdx];
 
         const useNativeVeoAudio = shouldUseNativeVeoAudio(
           take,
@@ -935,18 +993,6 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
           `Montando Take 0${tIdx + 1}/${project.takes.length} no Vídeo Final...`
         );
 
-        // Play Context-Aware Magical Sound Effects across ALL takes (Opening Hook, Water/Miracle/Heroic middle takes, Closing CTA Bell)!
-        if (audioCtx && soundEffectsEnabled) {
-          triggerContextualTakeSFX(
-            audioCtx,
-            destNode,
-            take,
-            tIdx,
-            project.takes.length,
-            activeCfg.variationSeed || 1
-          );
-        }
-
         let movingVideoEl: HTMLVideoElement | null = null;
         if (veoUrl) {
           movingVideoEl = await new Promise<HTMLVideoElement | null>((res) => {
@@ -954,10 +1000,10 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
             vid.crossOrigin = "anonymous";
             vid.muted = !useNativeVeoAudio;
             vid.volume = useNativeVeoAudio ? 1 : 0;
-            vid.loop = true;
+            // CRITICAL FIX: Never loop Veo video during take assembly so it never restarts at 0.0s and repeats speech!
+            vid.loop = false;
             vid.playsInline = true;
             vid.preload = "auto";
-            // Attach off-screen to DOM so Chromium hardware decoder never stalls on frame 1
             vid.style.cssText =
               "position:fixed;left:-9999px;top:0;width:160px;height:90px;opacity:0.01;pointer-events:none;z-index:-1;";
             document.body.appendChild(vid);
@@ -982,46 +1028,70 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
           });
         }
 
+        // Play Context-Aware Magical Sound Effects + Synchronized Take Transition SFX (Page Turn, Glitch, Starlight Whoosh, etc.)
+        if (audioCtx && soundEffectsEnabled) {
+          triggerContextualTakeSFX(
+            audioCtx,
+            destNode,
+            take,
+            tIdx,
+            project.takes.length,
+            activeCfg.variationSeed || 1,
+            activeCfg.transitionStyle || "page_turn"
+          );
+        }
+
         // Route native Veo MP4 audio into the WebM recorder when using Veo's lip-sync voice
+        let mediaSourceNode: MediaElementAudioSourceNode | null = null;
         if (movingVideoEl && useNativeVeoAudio && audioCtx) {
           try {
             movingVideoEl.muted = false;
             movingVideoEl.volume = 1;
-            const mediaSource =
+            mediaSourceNode =
               audioCtx.createMediaElementSource(movingVideoEl);
-            mediaSource.connect(destNode);
+            mediaSourceNode.connect(destNode);
           } catch {}
         }
-
-        const loadedImg = await loadImageElementSafe(imgUrl);
 
         let takeDurationMs =
           movingVideoEl &&
           Number.isFinite(movingVideoEl.duration) &&
           movingVideoEl.duration > 1
-            ? Math.min(movingVideoEl.duration * 1000, 8000)
+            ? Math.ceil(movingVideoEl.duration * 1000)
             : 6500;
 
-        if (audUrl && !useNativeVeoAudio && audioCtx) {
+        let activeVoiceSource: AudioBufferSourceNode | null = null;
+        let activeVoiceGain: GainNode | null = null;
+
+        if (predecodedAudioBuffer && !useNativeVeoAudio && audioCtx) {
           try {
-            const resp = await fetch(audUrl);
-            const arrBuf = await resp.arrayBuffer();
-            const audioBuffer = await audioCtx.decodeAudioData(arrBuf);
+            const voiceDelaySec = tIdx > 0 ? 0.22 : 0.04;
+            const totalAudioSec =
+              predecodedAudioBuffer.duration + voiceDelaySec;
             const source = audioCtx.createBufferSource();
             const voiceGain = audioCtx.createGain();
-            source.buffer = audioBuffer;
-            // Smooth micro fade-in/out to prevent clicks between takes
-            voiceGain.gain.setValueAtTime(0.01, audioCtx.currentTime);
-            voiceGain.gain.linearRampToValueAtTime(
+            source.buffer = predecodedAudioBuffer;
+            const startAt = audioCtx.currentTime + voiceDelaySec;
+            voiceGain.gain.setValueAtTime(0.001, audioCtx.currentTime);
+            voiceGain.gain.setValueAtTime(0.01, startAt);
+            voiceGain.gain.linearRampToValueAtTime(1.0, startAt + 0.06);
+            voiceGain.gain.setValueAtTime(
               1.0,
-              audioCtx.currentTime + 0.08
+              Math.max(startAt + 0.07, startAt + predecodedAudioBuffer.duration - 0.08)
+            );
+            voiceGain.gain.linearRampToValueAtTime(
+              0.001,
+              startAt + predecodedAudioBuffer.duration
             );
             source.connect(voiceGain);
             voiceGain.connect(destNode);
-            source.start();
+            source.start(startAt);
+            activeVoiceSource = source;
+            activeVoiceGain = voiceGain;
+            // Ensure full voiceover completes cleanly with a 350ms breathing pause before the next take transition
             takeDurationMs = Math.max(
-              Math.min(audioBuffer.duration * 1000 + 400, 8000),
-              takeDurationMs
+              takeDurationMs,
+              Math.ceil((totalAudioSec + 0.35) * 1000)
             );
           } catch {}
         }
@@ -1033,27 +1103,35 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
           } catch {}
         }
 
-        const totalFrames = Math.max(Math.floor(takeDurationMs / 33), 90);
-        const stepFrames = activeMusicTheme?.frameStep || 12;
-        for (let f = 0; f <= totalFrames; f++) {
-          if (audioCtx && activeMusicTheme && f % stepFrames === 0) {
+        // Real-time Wall-Clock Synchronized Loop (prevents setTimeout drift from extending take past video/audio duration)
+        const takeStartPerf = performance.now();
+        const stepIntervalMs = (activeMusicTheme?.frameStep || 12) * 33;
+        let nextMusicAtMs = 0;
+
+        while (true) {
+          const elapsedMs = performance.now() - takeStartPerf;
+          const ratio = Math.min(elapsedMs / Math.max(takeDurationMs, 1000), 1);
+
+          if (audioCtx && activeMusicTheme && elapsedMs >= nextMusicAtMs) {
             triggerPolyphonicMusicStep(
               audioCtx,
               destNode,
               activeMusicTheme,
               musicStepCount++
             );
+            nextMusicAtMs += stepIntervalMs;
           }
-          if (movingVideoEl && movingVideoEl.paused && !movingVideoEl.ended) {
-            movingVideoEl.play().catch(() => {});
-          }
+
           const overallRatio =
-            (tIdx + f / totalFrames) / Math.max(project.takes.length, 1);
-          setAssemblyProgressPct(
-            Math.min(99, Math.round(overallRatio * 100))
-          );
+            (tIdx + ratio) / Math.max(project.takes.length, 1);
+          const nextPct = Math.min(99, Math.round(overallRatio * 100));
+          if (nextPct - lastReportedPct >= 2 || nextPct === 99) {
+            lastReportedPct = nextPct;
+            setAssemblyProgressPct(nextPct);
+          }
+
           drawCanvasFrame(
-            f / totalFrames,
+            ratio,
             take,
             loadedImg,
             movingVideoEl,
@@ -1064,9 +1142,32 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
               videoTrack.requestFrame();
             } catch {}
           }
-          await new Promise((r) => setTimeout(r, 33));
+
+          if (elapsedMs >= takeDurationMs) {
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 30));
         }
 
+        // Cleanly stop and disconnect take audio/video sources so zero bleed or repetition occurs on next take
+        if (activeVoiceSource) {
+          try {
+            activeVoiceSource.stop();
+          } catch {}
+          try {
+            activeVoiceSource.disconnect();
+          } catch {}
+        }
+        if (activeVoiceGain) {
+          try {
+            activeVoiceGain.disconnect();
+          } catch {}
+        }
+        if (mediaSourceNode) {
+          try {
+            mediaSourceNode.disconnect();
+          } catch {}
+        }
         if (movingVideoEl) {
           try {
             movingVideoEl.pause();
@@ -2419,17 +2520,36 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
           </div>
 
           <div>
-            <label className="block text-slate-400 mb-1">
-              Transição Dinâmica entre Takes (6 Opções):
-            </label>
+            <div className="flex items-center justify-between mb-1">
+              <label className="block text-slate-400">
+                Transição Visual + Som entre Takes (8 Opções):
+              </label>
+              <button
+                type="button"
+                onClick={() =>
+                  playLiveTransitionSfxSample(
+                    postConfig.transitionStyle || "page_turn"
+                  )
+                }
+                className="text-[11px] font-semibold text-amber-300 hover:text-amber-200 flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-500/10 border border-amber-500/25 transition-colors cursor-pointer"
+                title="Ouvir prévia do som desta transição entre takes"
+              >
+                <Volume2 className="w-3 h-3" />
+                Ouvir Efeito
+              </button>
+            </div>
             <select
-              value={postConfig.transitionStyle || "magic_flash"}
-              onChange={(e) =>
+              value={postConfig.transitionStyle || "page_turn"}
+              onChange={(e) => {
+                const val = e.target.value as any;
                 setPostConfig((p) => ({
                   ...p,
-                  transitionStyle: e.target.value as any,
-                }))
-              }
+                  transitionStyle: val,
+                }));
+                if (soundEffectsEnabled) {
+                  playLiveTransitionSfxSample(val);
+                }
+              }}
               className="w-full px-3 py-2 bg-slate-950/90 border border-white/[0.08] rounded-xl text-slate-200 focus:outline-none focus:border-amber-400/80 transition-colors duration-150"
             >
               {TRANSITION_STYLE_OPTIONS.map((opt) => (
