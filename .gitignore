@@ -6,3 +6,6 @@ coverage/
 *.log
 .env*
 !.env.example
+.youstory-media-cache.json
+.youstory-veo-cache.json
+

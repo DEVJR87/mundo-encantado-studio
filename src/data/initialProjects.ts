@@ -131,49 +131,6 @@ export const PIXAR_THUMBNAILS = {
   daviGolias: "/src/assets/images/thumb_davi_golias_pixar_1793893384165.jpg",
 };
 
-export const PRODUCTION_MODELS_INFO = [
-  {
-    id: 1 as ModelNumber,
-    nome: "Modelo 1 · História Bíblica ou Moral",
-    formato: "Longo (2 a 3 min) · 15 a 18 Takes de 8s",
-    proporcao: "16:9" as AspectRatioType,
-    resumo:
-      "Narrativa completa com arco de aprendizado/milagre. Suporta Modo A (Narrador), Modo B (Misto) ou Modo C (100% Diálogo).",
-  },
-  {
-    id: 2 as ModelNumber,
-    nome: "Modelo 2 · Vlog de Personagem Bíblico",
-    formato: "Médio (1.5 a 2 min) · 12 a 15 Takes de 8s",
-    proporcao: "16:9" as AspectRatioType,
-    resumo:
-      "Personagem conta sua aventura em 1ª pessoa olhando para a câmera estilo vlog selfie com humor e emoção infantil.",
-  },
-  {
-    id: 3 as ModelNumber,
-    nome: "Modelo 3 · Mensagem de Fé / Oração Infantil",
-    formato: "Médio (1.5 a 2 min) · 12 a 15 Takes de 8s",
-    proporcao: "16:9" as AspectRatioType,
-    resumo:
-      "Acolhedor e reconfortante (oração da noite/manhã, proteção divina) com iluminação dourada suave e partículas mágicas.",
-  },
-  {
-    id: 4 as ModelNumber,
-    nome: "Modelo 4 · Relato Bíblico em 1ª Pessoa / Short",
-    formato: "Curto (48 Segundos) · 6 Takes de 8s",
-    proporcao: "9:16" as AspectRatioType,
-    resumo:
-      "Personagem bíblico conta em 1ª pessoa um momento marcante (ex: Pilatos lavando as mãos, Jonas no peixe) com gancho forte e ≤ 50s.",
-  },
-  {
-    id: 5 as ModelNumber,
-    nome: "Modelo 5 · Curiosidades Bíblicas Express",
-    formato: "Fixo 40 Segundos · Exatos 5 Takes de 8s",
-    proporcao: "9:16" as AspectRatioType,
-    resumo:
-      "Estrutura rígida de 5 takes (40s). Permite escolher entre Opção 1 (Narração em Off) ou Opção 2 (1ª Pessoa Lip-Sync).",
-  },
-];
-
 export const INITIAL_YOUSTORY_PROJECTS: YouStoryProduction[] = [
   {
     id: "youstory-jesus-aguas",

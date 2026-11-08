@@ -80,4 +80,48 @@ export function isRealRenderedThumbnail(url?: string | null): boolean {
   return url.startsWith("data:image/");
 }
 
+// Unified helper to detect 402/429 Gemini API credit/quota depletion across all components
+export function isCreditDepletionError(
+  status: number,
+  resultOrError: any
+): { isDepleted: boolean; message: string } {
+  const errText = String(
+    resultOrError?.error || resultOrError?.message || ""
+  ).trim();
+  const lower = errText.toLowerCase();
+  const isDepleted =
+    status === 402 ||
+    status === 429 ||
+    Boolean(resultOrError?.creditDepleted) ||
+    lower.includes("402") ||
+    lower.includes("saldo de créditos") ||
+    lower.includes("prepayment credits") ||
+    lower.includes("resource_exhausted") ||
+    lower.includes("cota gratuita");
+
+  return {
+    isDepleted,
+    message:
+      errText ||
+      "⚠️ Saldo de Créditos da API Google Gemini esgotado (Erro 402/429). Recarregue os créditos em aistudio.google.com/billing ou adicione novas chaves no Vercel.",
+  };
+}
+
+// Unified helper to resolve a video Blob from either an in-memory Blob or a persisted data:/blob: URL
+export async function resolveProjectVideoBlob(
+  assembledBlob?: Blob | null,
+  compiledVideoUrl?: string | null
+): Promise<Blob | null> {
+  if (assembledBlob) return assembledBlob;
+  if (!compiledVideoUrl) return null;
+  try {
+    const resp = await fetch(compiledVideoUrl);
+    if (resp.ok) {
+      return await resp.blob();
+    }
+  } catch {}
+  return null;
+}
+
+
 

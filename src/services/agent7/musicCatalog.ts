@@ -413,6 +413,7 @@ export function triggerPolyphonicMusicStep(
 }
 
 let activePreviewCtx: AudioContext | null = null;
+let activePreviewTimeouts: Array<ReturnType<typeof setTimeout>> = [];
 
 export function playLiveMusicThemeSample(
   projectId: string,
@@ -421,6 +422,10 @@ export function playLiveMusicThemeSample(
   variationSeed = 1
 ): string | null {
   try {
+    if (activePreviewTimeouts.length > 0) {
+      activePreviewTimeouts.forEach((t) => clearTimeout(t));
+      activePreviewTimeouts = [];
+    }
     if (activePreviewCtx) {
       activePreviewCtx.close().catch(() => {});
       activePreviewCtx = null;
@@ -443,20 +448,23 @@ export function playLiveMusicThemeSample(
 
     const stepMs = Math.max(210, theme.frameStep * 25);
     for (let s = 0; s < 12; s++) {
-      setTimeout(() => {
+      const tid = setTimeout(() => {
         if (ctx.state === "closed") return;
         triggerPolyphonicMusicStep(ctx, masterGain, theme, s);
       }, s * stepMs);
+      activePreviewTimeouts.push(tid);
     }
 
-    setTimeout(() => {
+    const closeTid = setTimeout(() => {
       if (ctx.state !== "closed") {
         ctx.close().catch(() => {});
       }
     }, 12 * stepMs + 900);
+    activePreviewTimeouts.push(closeTid);
 
     return theme.label;
   } catch {
     return null;
   }
 }
+

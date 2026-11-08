@@ -65,3 +65,17 @@ export async function saveProjectsToDB(
     // Ignore storage quota errors gracefully
   }
 }
+
+let dbSaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function scheduleSaveProjectsToDB(
+  projects: YouStoryProduction[],
+  debounceMs = 650
+): void {
+  if (dbSaveTimer) clearTimeout(dbSaveTimer);
+  dbSaveTimer = setTimeout(() => {
+    dbSaveTimer = null;
+    saveProjectsToDB(projects);
+  }, debounceMs);
+}
+

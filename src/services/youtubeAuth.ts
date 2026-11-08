@@ -227,6 +227,44 @@ export const uploadCustomThumbnailToYouTube = async (
   return { uploaded: true };
 };
 
+function buildYouTubeSnippetPayload(params: {
+  title: string;
+  description: string;
+  tags: string[];
+  hashtags?: string[];
+}) {
+  const { title, description, tags, hashtags = [] } = params;
+  const cleanHashtags = hashtags
+    .map((h) => (h.startsWith("#") ? h.trim() : `#${h.trim()}`))
+    .filter(Boolean);
+  const hashtagBlock =
+    cleanHashtags.length > 0 ? `\n\n${cleanHashtags.join(" ")}` : "";
+  const fullDescription = description.includes("#")
+    ? description
+    : `${description.trim()}${hashtagBlock}`;
+
+  // Clean tags to satisfy YouTube's 500-char total tag limit
+  const sanitizedTags: string[] = [];
+  let totalTagChars = 0;
+  for (const rawTag of tags) {
+    const t = rawTag.replace(/#/g, "").trim();
+    if (!t) continue;
+    if (totalTagChars + t.length + 2 <= 460) {
+      sanitizedTags.push(t);
+      totalTagChars += t.length + 2;
+    }
+  }
+
+  return {
+    title: title.slice(0, 100),
+    description: fullDescription.slice(0, 4900),
+    tags: sanitizedTags,
+    categoryId: "24",
+    defaultLanguage: "pt-BR",
+    defaultAudioLanguage: "pt-BR",
+  };
+}
+
 // Upload video Blob + full SEO metadata + compressed custom thumbnail directly to the user's YouTube channel
 export const uploadApprovedVideoToYouTube = async (params: {
   accessToken: string;
@@ -262,37 +300,13 @@ export const uploadApprovedVideoToYouTube = async (params: {
     ? new Date(publishAt!).toISOString()
     : undefined;
 
-  // Build rich SEO description with hashtags included at the bottom
-  const cleanHashtags = hashtags
-    .map((h) => (h.startsWith("#") ? h.trim() : `#${h.trim()}`))
-    .filter(Boolean);
-  const hashtagBlock =
-    cleanHashtags.length > 0 ? `\n\n${cleanHashtags.join(" ")}` : "";
-  const fullDescription = description.includes("#")
-    ? description
-    : `${description.trim()}${hashtagBlock}`;
-
-  // Clean tags to satisfy YouTube's 500-char total tag limit
-  const sanitizedTags: string[] = [];
-  let totalTagChars = 0;
-  for (const rawTag of tags) {
-    const t = rawTag.replace(/#/g, "").trim();
-    if (!t) continue;
-    if (totalTagChars + t.length + 2 <= 460) {
-      sanitizedTags.push(t);
-      totalTagChars += t.length + 2;
-    }
-  }
-
   const metadata = {
-    snippet: {
-      title: title.slice(0, 100),
-      description: fullDescription.slice(0, 4900),
-      tags: sanitizedTags,
-      categoryId: "24",
-      defaultLanguage: "pt-BR",
-      defaultAudioLanguage: "pt-BR",
-    },
+    snippet: buildYouTubeSnippetPayload({
+      title,
+      description,
+      tags,
+      hashtags,
+    }),
     status: {
       privacyStatus: isScheduled ? "private" : privacyStatus,
       ...(scheduledIso ? { publishAt: scheduledIso } : {}),
@@ -404,36 +418,14 @@ export const updatePublishedVideoSeoOnYouTube = async (params: {
   const { accessToken, videoId, title, description, tags, hashtags = [] } =
     params;
 
-  const cleanHashtags = hashtags
-    .map((h) => (h.startsWith("#") ? h.trim() : `#${h.trim()}`))
-    .filter(Boolean);
-  const hashtagBlock =
-    cleanHashtags.length > 0 ? `\n\n${cleanHashtags.join(" ")}` : "";
-  const fullDescription = description.includes("#")
-    ? description
-    : `${description.trim()}${hashtagBlock}`;
-
-  const sanitizedTags: string[] = [];
-  let totalTagChars = 0;
-  for (const rawTag of tags) {
-    const t = rawTag.replace(/#/g, "").trim();
-    if (!t) continue;
-    if (totalTagChars + t.length + 2 <= 460) {
-      sanitizedTags.push(t);
-      totalTagChars += t.length + 2;
-    }
-  }
-
   const bodyPayload = {
     id: videoId,
-    snippet: {
-      title: title.slice(0, 100),
-      description: fullDescription.slice(0, 4900),
-      tags: sanitizedTags,
-      categoryId: "24",
-      defaultLanguage: "pt-BR",
-      defaultAudioLanguage: "pt-BR",
-    },
+    snippet: buildYouTubeSnippetPayload({
+      title,
+      description,
+      tags,
+      hashtags,
+    }),
   };
 
   const res = await fetch(

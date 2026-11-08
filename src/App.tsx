@@ -16,9 +16,12 @@ import {
   CheckCircle2,
   RefreshCw,
   Sliders,
+  AlertTriangle,
+  ExternalLink,
 } from "lucide-react";
 import {
   DEFAULT_POST_PRODUCTION,
+  FlowTake,
   INITIAL_YOUSTORY_PROJECTS,
   MASCOTE_OFICIAL_PROMPT,
   ModelNumber,
@@ -51,9 +54,12 @@ import {
 } from "./services/youtubeAuth";
 import {
   loadSavedProjectsFromDB,
-  saveProjectsToDB,
+  scheduleSaveProjectsToDB,
 } from "./services/projectStorage";
-import { isRealRenderedThumbnail } from "./services/mediaBlobUtils";
+import {
+  isCreditDepletionError,
+  isRealRenderedThumbnail,
+} from "./services/mediaBlobUtils";
 import {
   loadDiscordWebhookConfig,
   saveDiscordWebhookConfig,
@@ -141,7 +147,14 @@ export default function App() {
     } catch {}
     return "storyboard_3d";
   });
-  const [autoMultiVoice, setAutoMultiVoice] = useState<boolean>(true);
+  const [autoMultiVoice, setAutoMultiVoice] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem("youstory_auto_multivoice");
+      return saved === null ? true : saved === "true";
+    } catch {
+      return true;
+    }
+  });
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   // YouTube OAuth Connection State
@@ -219,6 +232,20 @@ export default function App() {
   const [thumbUploadStatus, setThumbUploadStatus] = useState<string | null>(
     null
   );
+  const [creditAlertMsg, setCreditAlertMsg] = useState<string | null>(null);
+  const [showCreditAlertBanner, setShowCreditAlertBanner] =
+    useState<boolean>(true);
+
+  const inspectResultForCreditAlert = (status: number, result: any) => {
+    const errText = String(result?.error || "");
+    if (isCreditDepletionError(status, result)) {
+      setCreditAlertMsg(
+        errText ||
+          "⚠️ Saldo de Créditos da API Google Gemini esgotado (Erro 402/429). Recarregue os créditos em aistudio.google.com/billing ou adicione novas chaves no Vercel."
+      );
+      setShowCreditAlertBanner(true);
+    }
+  };
 
   // Load saved productions (including generated Veo MP4s, 3D scenes & WAVs) from IndexedDB on startup
   useEffect(() => {
@@ -236,10 +263,10 @@ export default function App() {
     };
   }, []);
 
-  // Automatically persist all projects & media to IndexedDB whenever modified
+  // Automatically persist all projects & media to IndexedDB with 650ms debounce to avoid UI lag while typing
   useEffect(() => {
     if (!dbLoaded) return;
-    saveProjectsToDB(projects);
+    scheduleSaveProjectsToDB(projects, 650);
   }, [projects, dbLoaded]);
 
   useEffect(() => {
@@ -450,7 +477,7 @@ export default function App() {
   };
 
   const handleApplyAiEditedProject = (
-    updatedTakes: any[],
+    updatedTakes: Partial<FlowTake>[],
     postConfig: PostProductionConfig
   ) => {
     setProjects((prev) =>
@@ -459,14 +486,14 @@ export default function App() {
         const mergedTakes = proj.takes.map((oldTake, idx) => {
           const found =
             updatedTakes?.find(
-              (u: any) => u.numero_take === oldTake.numero_take
+              (u) => u.numero_take === oldTake.numero_take
             ) || updatedTakes?.[idx];
           if (!found) return oldTake;
           const speechChanged = found.fala_ptbr !== oldTake.fala_ptbr;
           return {
             ...oldTake,
             personagem_voz: found.personagem_voz || oldTake.personagem_voz,
-            tipo_audio: (found.tipo_audio as any) || oldTake.tipo_audio,
+            tipo_audio: found.tipo_audio || oldTake.tipo_audio,
             prompt_veo_en: found.prompt_veo_en || oldTake.prompt_veo_en,
             fala_ptbr: found.fala_ptbr || oldTake.fala_ptbr,
             audioUrl: speechChanged ? undefined : oldTake.audioUrl,
@@ -518,10 +545,12 @@ export default function App() {
       });
       const result = await response.json();
       if (!response.ok || !result.imageUrl) {
+        inspectResultForCreditAlert(response.status, result);
         throw new Error(
           result.error || "Não foi possível renderizar a Thumbnail 3D Pixar."
         );
       }
+      setCreditAlertMsg(null);
       setProjects((prev) =>
         prev.map((proj) =>
           proj.id === projToRender.id
@@ -534,6 +563,7 @@ export default function App() {
       );
     } catch (err: any) {
       const msg = err.message || "Erro ao gerar Thumbnail.";
+      inspectResultForCreditAlert(0, { error: msg });
       setGenerationError(msg);
       setThumbUploadStatus(`Erro: ${msg}`);
     } finally {
@@ -606,10 +636,12 @@ export default function App() {
       });
       const result = await response.json();
       if (!response.ok || !result.success) {
+        inspectResultForCreditAlert(response.status, result);
         throw new Error(
           result.error || "Erro ao buscar sugestões virais. Tente novamente."
         );
       }
+      setCreditAlertMsg(null);
       if (Array.isArray(result.ideas)) {
         setViralIdeas(result.ideas);
         const newThemes = result.ideas.flatMap((i: any) => [
@@ -621,9 +653,10 @@ export default function App() {
         );
       }
     } catch (err: any) {
-      setGenerationError(
-        err?.message || "Erro ao buscar sugestões virais. Tente novamente."
-      );
+      const msg =
+        err?.message || "Erro ao buscar sugestões virais. Tente novamente.";
+      inspectResultForCreditAlert(0, { error: msg });
+      setGenerationError(msg);
     } finally {
       setIsLoadingIdeas(false);
     }
@@ -669,11 +702,13 @@ export default function App() {
 
       const result = await response.json();
       if (!response.ok || !result.success) {
+        inspectResultForCreditAlert(response.status, result);
         throw new Error(
           result.error ||
             "Alta demanda temporária na API. A retentativa automática está ativa, clique novamente."
         );
       }
+      setCreditAlertMsg(null);
 
       const d = result.data;
       const targetProporcao: "16:9" | "9:16" =
@@ -765,8 +800,10 @@ export default function App() {
       });
       const result = await response.json();
       if (!response.ok || !result.success || !result.seo) {
+        inspectResultForCreditAlert(response.status, result);
         throw new Error(result.error || "Não foi possível turbinar o SEO.");
       }
+      setCreditAlertMsg(null);
       setProjects((prev) =>
         prev.map((proj) =>
           proj.id === currentProject.id
@@ -779,7 +816,9 @@ export default function App() {
         )
       );
     } catch (err: any) {
-      setGenerationError(err.message || "Falha ao turbinar SEO.");
+      const msg = err.message || "Falha ao turbinar SEO.";
+      inspectResultForCreditAlert(0, { error: msg });
+      setGenerationError(msg);
     } finally {
       setIsBoostingSeo(false);
     }
@@ -1040,6 +1079,18 @@ export default function App() {
         </nav>
 
         <div className="flex items-center gap-2.5 shrink-0">
+          {creditAlertMsg && (
+            <button
+              type="button"
+              onClick={() => setShowCreditAlertBanner((v) => !v)}
+              title="Alerta: Sem Créditos na API Google Gemini (Clique para ver detalhes ou recarregar)"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-rose-200 bg-rose-950/90 hover:bg-rose-900/90 border border-rose-500/60 rounded-xl shadow-[0_0_20px_rgba(244,63,94,0.35)] animate-pulse transition-all duration-150 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+              <span>Sem Créditos API</span>
+            </button>
+          )}
+
           {youtubeToken ? (
             <button
               onClick={handleDisconnectYouTube}
@@ -1076,6 +1127,38 @@ export default function App() {
           </button>
         </div>
       </header>
+
+      {/* Top Credit Depletion Alert Banner */}
+      {creditAlertMsg && showCreditAlertBanner && (
+        <div className="bg-rose-950/90 border-b border-rose-500/40 px-6 py-3 backdrop-blur-md">
+          <div className="max-w-[1440px] mx-auto flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2.5 text-rose-100">
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+              <span className="font-medium leading-relaxed">
+                {creditAlertMsg}
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <a
+                href="https://aistudio.google.com/billing"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold rounded-lg transition-colors duration-150"
+              >
+                <span>Recarregar Créditos no Google AI Studio</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+              <button
+                type="button"
+                onClick={() => setShowCreditAlertBanner(false)}
+                className="px-2.5 py-1.5 bg-rose-900/60 hover:bg-rose-800/70 text-rose-200 rounded-lg transition-colors duration-150 cursor-pointer"
+              >
+                Ocultar Aviso
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Main 1440px Workspace */}
       <div className="flex-1 max-w-[1440px] w-full mx-auto grid grid-cols-1 lg:grid-cols-12">
@@ -1148,7 +1231,18 @@ export default function App() {
 
               <button
                 type="button"
-                onClick={() => setAutoMultiVoice((v) => !v)}
+                onClick={() =>
+                  setAutoMultiVoice((v) => {
+                    const next = !v;
+                    try {
+                      localStorage.setItem(
+                        "youstory_auto_multivoice",
+                        String(next)
+                      );
+                    } catch {}
+                    return next;
+                  })
+                }
                 className={`w-full text-left p-3 rounded-xl border text-xs transition-all duration-150 cursor-pointer ${
                   autoMultiVoice
                     ? "bg-emerald-500/10 border-emerald-500/40 text-emerald-300 shadow-[0_0_20px_-6px_rgba(16,185,129,0.2)]"
@@ -1684,6 +1778,10 @@ export default function App() {
                         webhookUrl: url,
                         autoSendOnVideoReady: autoSendDiscord,
                       });
+                    }}
+                    onCreditAlert={(msg) => {
+                      setCreditAlertMsg(msg);
+                      if (msg) setShowCreditAlertBanner(true);
                     }}
                   />
 

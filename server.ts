@@ -8,6 +8,7 @@ import {
   scheduleSavePersistentMediaCache,
   scheduleSavePersistentVeoCache,
 } from "./src/services/serverDiskCache";
+import { MASCOTE_OFICIAL_PROMPT } from "./src/data/initialProjects";
 
 dotenv.config();
 
@@ -173,7 +174,17 @@ async function generateWithResilience(params: {
           lastError = err;
           const msg = String(err?.message || "");
 
-          // If this API key is out of credits (402) or rate-limited (429) and we have more keys in the pool, switch to next key immediately!
+          // If this API key is out of credits (402), do not waste time trying other models on the same depleted key
+          const isDepleted402 =
+            msg.includes("402") ||
+            msg.toLowerCase().includes("prepayment credits are depleted");
+          if (isDepleted402) {
+            markKeyExhaustedIfNeeded(apiKey, msg);
+            keyExhausted = true;
+            break;
+          }
+
+          // If this API key is rate-limited (429) and we have more keys in the pool, switch to next key immediately!
           if (
             keysToTry.length > 1 &&
             markKeyExhaustedIfNeeded(apiKey, msg)
@@ -212,8 +223,47 @@ async function generateWithResilience(params: {
   throw lastError;
 }
 
-const MASCOTE_PROMPT_FIXO =
-  '3D Pixar/Disney animation style, cute 6-year-old boy with voluminous messy dark brown curly hair, big expressive brown eyes, rosy cheeks, wide joyful smile, wearing a bright yellow t-shirt with an orange collar and the colorful 3D text logo "Mundo Encantado" printed on the chest, warm cinematic lighting, vibrant colors, 8k';
+function formatApiErrorResponse(
+  error: any,
+  defaultMessage: string
+): { status: number; body: { error: string; creditDepleted?: boolean } } {
+  const raw = String(error?.message || "");
+  const is402 =
+    raw.includes("402") ||
+    raw.toLowerCase().includes("prepayment credits are depleted");
+  if (is402) {
+    return {
+      status: 402,
+      body: {
+        error:
+          "⚠️ Saldo de Créditos Esgotado na Google API (Código 402): Recarregue o seu saldo no Google AI Studio ou adicione uma chave com créditos em GEMINI_API_KEY_1.",
+        creditDepleted: true,
+      },
+    };
+  }
+  const is429 =
+    raw.includes("429") ||
+    raw.includes("RESOURCE_EXHAUSTED") ||
+    raw.toLowerCase().includes("quota");
+  if (is429) {
+    return {
+      status: 429,
+      body: {
+        error:
+          "⚠️ Limite de Cota/Créditos Atingido na API (Código 429): Aguarde alguns instantes ou adicione outra chave na rotação.",
+        creditDepleted: true,
+      },
+    };
+  }
+  return {
+    status: 500,
+    body: {
+      error: raw || defaultMessage,
+    },
+  };
+}
+
+const MASCOTE_PROMPT_FIXO = MASCOTE_OFICIAL_PROMPT;
 
 function deriveImpactCoverTitlePtbr(
   tema: string,
@@ -392,10 +442,11 @@ Para cada uma das 6 ideias inéditas, retorne:
     return res.json({ success: true, ideas });
   } catch (error: any) {
     console.error("Erro ao buscar ideias:", error);
-    return res.status(500).json({
-      error:
-        "Não foi possível buscar sugestões agora. Tente novamente em instantes.",
-    });
+    const formatted = formatApiErrorResponse(
+      error,
+      "Não foi possível buscar sugestões agora. Tente novamente em instantes."
+    );
+    return res.status(formatted.status).json(formatted.body);
   }
 });
 
@@ -571,7 +622,6 @@ Entregue o JSON rigorosamente estruturado contendo:
 - seo: 3 títulos magnéticos de alto CTR em PT-BR, descrição completa e rica em SEO (com gancho, sinopse, lição de fé, capítulos 00:00 e chamada de inscrição), exatas 15 tags estratégicas de alto volume de busca em PT-BR e 6 hashtags virais.
 - thumbnail: aspect_ratio ("${proporcao}"), titulo_capa_ptbr (título curto e chamativo em MAIÚSCULAS para a placa de madeira da capa, ex: "SANSÃO: O HOMEM MAIS FORTE DA BÍBLIA!"), prompt_en completo com as 3 Zonas Obrigatórias (Topo com logo "MUNDO ENCANTADO" + Mascote fazendo joinha, Centro com Herói + Mascote admirado com mãozinhas no rosto, Base com placa de madeira e o titulo_capa_ptbr em letras 3D amarelas/brancas com contorno vermelho), e ideia_visual_ptbr.`;
 
-    // Smart Credit Optimization: Use gemini-3.8-flash with fallback to gemini-3.1-flash-lite
     const response = await generateWithResilience({
       primaryModel: "gemini-3.8-flash",
       fallbackModel: "gemini-3.1-flash-lite",
@@ -702,11 +752,11 @@ Entregue o JSON rigorosamente estruturado contendo:
     });
   } catch (error: any) {
     console.error("Erro na geração YouStoryAI:", error);
-    return res.status(500).json({
-      error:
-        error?.message ||
-        "O servidor de IA está com alta demanda temporária. Tente novamente em alguns segundos.",
-    });
+    const formatted = formatApiErrorResponse(
+      error,
+      "O servidor de IA está com alta demanda temporária. Tente novamente em alguns segundos."
+    );
+    return res.status(formatted.status).json(formatted.body);
   }
 });
 
@@ -755,9 +805,13 @@ app.post("/api/youstory/tts", async (req, res) => {
         speechConfig: {
           voiceConfig: {
             prebuiltVoiceConfig: {
-              voiceName: ["Puck", "Kore", "Zephyr", "Charon", "Fenrir"].includes(
-                voiceName
-              )
+              voiceName: [
+                "Puck",
+                "Kore",
+                "Zephyr",
+                "Charon",
+                "Fenrir",
+              ].includes(voiceName)
                 ? voiceName
                 : "Puck",
             },
@@ -786,11 +840,11 @@ app.post("/api/youstory/tts", async (req, res) => {
     });
   } catch (error: any) {
     console.error("Erro no TTS PT-BR:", error);
-    return res.status(500).json({
-      error:
-        error?.message ||
-        "Falha ao sintetizar a locução PT-BR. Tente novamente.",
-    });
+    const formatted = formatApiErrorResponse(
+      error,
+      "Falha ao sintetizar a locução PT-BR. Tente novamente."
+    );
+    return res.status(formatted.status).json(formatted.body);
   }
 });
 
@@ -814,7 +868,6 @@ app.post("/api/youstory/render-image", async (req, res) => {
     const validAspect: "16:9" | "9:16" =
       aspectRatio === "9:16" ? "9:16" : "16:9";
 
-    // For thumbnails, always enforce the 3-Zone Official Poster Layout (Top "MUNDO ENCANTADO" + Mascot thumbs-up, Center Hero + Amazed Mascot, Bottom Wooden Sign with bold 3D PT-BR title)
     const effectiveThumbTitle = isThumbnail
       ? deriveImpactCoverTitlePtbr(tema || "", coverTitlePtbr)
       : "";
@@ -873,11 +926,11 @@ app.post("/api/youstory/render-image", async (req, res) => {
     });
   } catch (error: any) {
     console.error("Erro na geração de imagem 3D Pixar:", error);
-    return res.status(500).json({
-      error:
-        error?.message ||
-        "Erro ao gerar imagem 3D Pixar. Tente novamente em alguns segundos.",
-    });
+    const formatted = formatApiErrorResponse(
+      error,
+      "Erro ao gerar imagem 3D Pixar. Tente novamente em alguns segundos."
+    );
+    return res.status(formatted.status).json(formatted.body);
   }
 });
 
@@ -947,33 +1000,47 @@ app.post("/api/youstory/render-veo-take", async (req, res) => {
     let lastVeoError: any = null;
 
     for (const apiKey of keysToTry) {
-      try {
-        const ai = getGenAIClient(apiKey || undefined);
-        interaction = await ai.interactions.create(
-          {
-            model: "gemini-omni-1.2-flash",
-            input: interactionInput,
-            background: false,
-            store: false,
-            stream: false,
-            response_format: {
-              type: "video",
-              aspect_ratio: validAspect,
-              duration: validDuration,
-              resolution: "720p",
-            },
-          } as any,
-          { timeout: 300000 }
-        );
-        break;
-      } catch (veoErr: any) {
-        lastVeoError = veoErr;
-        const msg = String(veoErr?.message || "");
-        if (keysToTry.length > 1 && markKeyExhaustedIfNeeded(apiKey, msg)) {
-          continue;
+      let keyFailed = false;
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+          const ai = getGenAIClient(apiKey || undefined);
+          interaction = await ai.interactions.create(
+            {
+              model: "gemini-omni-1.2-flash",
+              input: interactionInput,
+              background: false,
+              store: false,
+              stream: false,
+              response_format: {
+                type: "video",
+                aspect_ratio: validAspect,
+                duration: validDuration,
+                resolution: "720p",
+              },
+            } as any,
+            { timeout: 300000 }
+          );
+          break;
+        } catch (veoErr: any) {
+          lastVeoError = veoErr;
+          const msg = String(veoErr?.message || "");
+          if (keysToTry.length > 1 && markKeyExhaustedIfNeeded(apiKey, msg)) {
+            keyFailed = true;
+            break;
+          }
+          const isTransient =
+            msg.includes("503") ||
+            msg.includes("UNAVAILABLE") ||
+            msg.includes("overloaded");
+          if (isTransient && attempt < 2) {
+            await new Promise((r) => setTimeout(r, 2000));
+            continue;
+          }
+          throw veoErr;
         }
-        throw veoErr;
       }
+      if (interaction) break;
+      if (keyFailed) continue;
     }
 
     if (!interaction && lastVeoError) {
@@ -1031,11 +1098,11 @@ app.post("/api/youstory/render-veo-take", async (req, res) => {
     });
   } catch (error: any) {
     console.error("Erro ao gerar clipe Veo / Omni Flash 1.2:", error);
-    return res.status(500).json({
-      error:
-        error?.message ||
-        "Falha ao gerar vídeo em movimento Veo / Omni Flash.",
-    });
+    const formatted = formatApiErrorResponse(
+      error,
+      "Falha ao gerar vídeo em movimento Veo / Omni Flash."
+    );
+    return res.status(formatted.status).json(formatted.body);
   }
 });
 
@@ -1052,13 +1119,13 @@ app.post("/api/youstory/ai-edit", async (req, res) => {
     const systemInstruction = `Você é o Agente 7 (Diretor e Editor de Pós-Produção Cinematográfica 3D Pixar) do canal infantil "Mundo Encantado (YouStoryAI)".
 O usuário já tem um projeto gerado e pediu uma melhoria ou edição na apresentação do vídeo.
 Você deve analisar o pedido do usuário ("${instruction}") e retornar:
-1. As configurações visuais e sonoras de Pós-Produção recomendadas:
+1. As configurações visuais e sonoras de Pós-Produção recomendadas (use EXATAMENTE um dos IDs oficiais abaixo):
    - subtitleStyle: "retention_pop" (Badge Pop Dourado c/ caixa preta e borda ouro), "big_kids" (Badge Infantil Gigante), "neon_sky_badge" (Badge Neon Celeste), "emerald_kids_badge" (Badge Esmeralda Kids), "parchment_gold" (Badge Pergaminho Bíblico), "shorts_impact_3d" (Shorts Impacto 3D), "karaoke_gold" (Karaokê Dourado), "cinema_clean" (Clássico limpo) ou "none" (Sem legenda).
    - magicParticles: true ou false.
-   - particleStyle: "auto_context", "gold_stars", "celestial_glow", "joyful_confetti", "angel_feathers", "nature_leaves", "fireflies_night", "water_bubbles" ou "off".
-   - transitionStyle: "magic_flash", "circle_iris", "smooth_fade", "golden_curtain", "star_burst_wipe" ou "zoom_punch".
+   - particleStyle: "auto_context", "gold_stars", "divine_dust", "glowing_hearts", "ocean_bubbles", "musical_notes", "blessing_rain", "celestial_glow", "joyful_confetti" ou "off".
+   - transitionStyle: "magic_flash", "circle_iris", "starlight_curtain", "zoom_punch", "celestial_glow_fade" ou "smooth_fade".
    - colorGrading: "pixar_warm" (Quente e Dourado), "vibrant_pop" (Ultra Colorido) ou "soft_dream" (Suave Acolhedor).
-   - bgMusicMood: "heroic_victory", "joyful_adventure", "miracle_strings", "celestial_harp", "shepherd_flute", "water_wonder", "gentle_lullaby", "royal_trumpet", "angelic_choir", "playful_marimba", "desert_caravan", "cozy_acoustic", "rainbow_promise", "epic_drums", "auto_smart" ou "none".
+   - bgMusicMood: "auto_smart", "celestial_harp", "joyful_adventure", "miracle_strings", "heroic_victory", "shepherd_flute", "water_wonder", "gentle_lullaby", "jericho_trumpets", "eden_garden", "ancient_desert", "jesus_piano", "kids_celebration", "bethlehem_stars", "little_hero" ou "none".
    - cameraMotion: "dynamic_3d" (Zoom e Panorâmica Dinâmica) ou "gentle_float" (Flutuação Suave).
 2. Os takes atualizados (caso o usuário tenha pedido para deixar as falas mais emocionantes, mais curtas, mais alegres, corrigir algum take específico ou melhorar os prompts visuais em inglês mantendo as 7 Regras de Ouro).
 3. Um resumo curto em PT-BR explicando o que você editou no vídeo.`;
@@ -1152,10 +1219,11 @@ ${JSON.stringify(
     });
   } catch (error: any) {
     console.error("Erro no Agente 7 Editor IA:", error);
-    return res.status(500).json({
-      error:
-        error?.message || "Não foi possível aplicar a edição de IA agora.",
-    });
+    const formatted = formatApiErrorResponse(
+      error,
+      "Não foi possível aplicar a edição de IA agora."
+    );
+    return res.status(formatted.status).json(formatted.body);
   }
 });
 
@@ -1223,9 +1291,11 @@ Regras obrigatórias:
     return res.json({ success: true, seo: seoData });
   } catch (error: any) {
     console.error("Erro ao turbinar SEO:", error);
-    return res.status(500).json({
-      error: error?.message || "Erro ao gerar Super SEO para o vídeo.",
-    });
+    const formatted = formatApiErrorResponse(
+      error,
+      "Erro ao gerar Super SEO para o vídeo."
+    );
+    return res.status(formatted.status).json(formatted.body);
   }
 });
 

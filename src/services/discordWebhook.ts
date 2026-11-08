@@ -1,5 +1,8 @@
 import { YouStoryProduction } from "../data/initialProjects";
-import { isRealRenderedThumbnail } from "./mediaBlobUtils";
+import {
+  isRealRenderedThumbnail,
+  resolveProjectVideoBlob,
+} from "./mediaBlobUtils";
 
 function dataUrlToBlob(dataUrl: string): Blob | null {
   try {
@@ -190,15 +193,10 @@ export async function sendProjectVideoToDiscordWebhook(params: {
       : null;
 
   // Resolve video blob if available
-  let videoBlobToUse = params.videoBlob || null;
-  if (!videoBlobToUse && project.compiledVideoUrl) {
-    try {
-      const r = await fetch(project.compiledVideoUrl);
-      if (r.ok) {
-        videoBlobToUse = await r.blob();
-      }
-    } catch {}
-  }
+  const videoBlobToUse = await resolveProjectVideoBlob(
+    params.videoBlob,
+    project.compiledVideoUrl
+  );
 
   // Try sending with the full video file attached first (if under 24MB)
   const MAX_DISCORD_BYTES = 24 * 1024 * 1024;

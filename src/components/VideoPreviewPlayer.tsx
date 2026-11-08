@@ -37,9 +37,11 @@ import {
 } from "../services/youtubeAuth";
 import {
   blobToDataUrl,
+  isCreditDepletionError,
   isRealRenderedThumbnail,
   loadImageElementSafe,
   resolveOptimalVeoDurationSeconds,
+  resolveProjectVideoBlob,
   shouldUseNativeVeoAudio,
   VeoDurationMode,
 } from "../services/mediaBlobUtils";
@@ -47,6 +49,7 @@ import {
   computeDynamicCameraTransform,
   drawContextualParticles,
   drawHighRetentionSubtitles,
+  drawProceduralAnimated3DScene,
   drawTakeTransitionOverlay,
   EMOTION_KEYWORDS,
   getSubtitleBadgePalette,
@@ -82,7 +85,7 @@ interface VideoPreviewPlayerProps {
     postProd?: PostProductionConfig
   ) => void;
   onApplyAiEditedProject: (
-    updatedTakes: any[],
+    updatedTakes: Partial<FlowTake>[],
     postConfig: PostProductionConfig
   ) => void;
   onMarkPublished: (youtubeUrl: string) => void;
@@ -99,6 +102,7 @@ interface VideoPreviewPlayerProps {
   discordWebhookUrl?: string;
   autoSendDiscord?: boolean;
   onChangeDiscordWebhookUrl?: (url: string) => void;
+  onCreditAlert?: (msg: string | null) => void;
 }
 
 export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
@@ -125,6 +129,7 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
   discordWebhookUrl = "",
   autoSendDiscord = false,
   onChangeDiscordWebhookUrl,
+  onCreditAlert,
 }) => {
   const [isPlaying, setIsPlaying] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
@@ -178,6 +183,23 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
   const animFrameRef = useRef<number | null>(null);
   const startTimeRef = useRef<number>(0);
   const isAssemblingWebmRef = useRef<boolean>(false);
+  const creditDepletedAbortRef = useRef<boolean>(false);
+
+  const checkResponseForCreditDepletion = (
+    status: number,
+    result: any
+  ): boolean => {
+    const errMsg = String(result?.error || "");
+    if (isCreditDepletionError(status, result)) {
+      creditDepletedAbortRef.current = true;
+      onCreditAlert?.(
+        errMsg ||
+          "⚠️ Saldo de Créditos da API Google Gemini esgotado. Recarregue o saldo em aistudio.google.com/billing para continuar renderizando."
+      );
+      return true;
+    }
+    return false;
+  };
 
   const currentTake: FlowTake =
     project.takes[activeTakeIndex] || project.takes[0];
@@ -276,320 +298,6 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
     };
   }, [activeVisualSource, activeTakeIndex, project.id, postConfig]);
 
-  // Built-in Free 3D Pixar-Style Character Animator (Animates moving characters, blinking eyes, waving arms, and lip-sync mouth in 100% Free Mode!)
-  const drawProceduralAnimated3DScene = (
-    ctx: CanvasRenderingContext2D,
-    width: number,
-    height: number,
-    progressRatio: number,
-    take: FlowTake
-  ) => {
-    const t = progressRatio * Math.PI * 2;
-    const promptLower = (
-      take.prompt_veo_en +
-      " " +
-      take.personagem_voz +
-      " " +
-      project.tema
-    ).toLowerCase();
-    const isSeaScene =
-      promptLower.includes("sea") ||
-      promptLower.includes("water") ||
-      promptLower.includes("boat") ||
-      promptLower.includes("águas") ||
-      promptLower.includes("mar");
-    const isNightScene =
-      promptLower.includes("night") || promptLower.includes("star");
-
-    // 1. Dynamic 3D Sky Gradient
-    const skyGrad = ctx.createLinearGradient(0, 0, 0, height);
-    if (isNightScene) {
-      skyGrad.addColorStop(0, "#0B132B");
-      skyGrad.addColorStop(0.55, "#1C2541");
-      skyGrad.addColorStop(1, "#3A506B");
-    } else {
-      skyGrad.addColorStop(0, "#1E3A8A");
-      skyGrad.addColorStop(0.45, "#38BDF8");
-      skyGrad.addColorStop(0.8, "#FDE68A");
-      skyGrad.addColorStop(1, "#F59E0B");
-    }
-    ctx.fillStyle = skyGrad;
-    ctx.fillRect(0, 0, width, height);
-
-    // 2. Warm Glowing Sun / Moon with Animated Rays
-    const sunX = width * 0.78 + Math.sin(t * 0.5) * 15;
-    const sunY = height * 0.22;
-    const sunRadius = Math.min(width, height) * 0.14;
-    const sunGlow = ctx.createRadialGradient(
-      sunX,
-      sunY,
-      sunRadius * 0.2,
-      sunX,
-      sunY,
-      sunRadius * 2.4
-    );
-    sunGlow.addColorStop(0, "rgba(254, 240, 138, 0.95)");
-    sunGlow.addColorStop(0.4, "rgba(251, 191, 36, 0.4)");
-    sunGlow.addColorStop(1, "rgba(251, 191, 36, 0)");
-    ctx.fillStyle = sunGlow;
-    ctx.beginPath();
-    ctx.arc(sunX, sunY, sunRadius * 2.4, 0, Math.PI * 2);
-    ctx.fill();
-
-    // 3. Drifting 3D Soft Clouds
-    ctx.fillStyle = "rgba(255, 255, 255, 0.75)";
-    for (let c = 0; c < 4; c++) {
-      const cx =
-        ((width * (0.15 + c * 0.25) + progressRatio * 65 * (c % 2 === 0 ? 1 : -1)) %
-          (width + 160)) -
-        80;
-      const cy = height * (0.16 + (c % 2) * 0.08);
-      ctx.beginPath();
-      ctx.arc(cx, cy, 38, 0, Math.PI * 2);
-      ctx.arc(cx + 30, cy - 10, 46, 0, Math.PI * 2);
-      ctx.arc(cx + 64, cy, 36, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // 4. Environment Foreground: Moving Turquoise Sea Waves OR Sunlit Green Hills
-    if (isSeaScene) {
-      for (let wLayer = 0; wLayer < 3; wLayer++) {
-        const waveBaseY = height * (0.68 + wLayer * 0.08);
-        ctx.beginPath();
-        ctx.moveTo(0, height);
-        for (let x = 0; x <= width; x += 20) {
-          const wy =
-            waveBaseY +
-            Math.sin(x * 0.015 + progressRatio * Math.PI * 6 + wLayer) * 14;
-          ctx.lineTo(x, wy);
-        }
-        ctx.lineTo(width, height);
-        ctx.closePath();
-        ctx.fillStyle =
-          wLayer === 0
-            ? "#0284C7"
-            : wLayer === 1
-            ? "#0369A1"
-            : "#075985";
-        ctx.fill();
-      }
-    } else {
-      // Rolling Green Pixar Valley Hills with Swaying Motion
-      ctx.beginPath();
-      ctx.moveTo(0, height);
-      for (let x = 0; x <= width; x += 30) {
-        const hy =
-          height * 0.68 + Math.sin(x * 0.005 + take.numero_take) * 35;
-        ctx.lineTo(x, hy);
-      }
-      ctx.lineTo(width, height);
-      ctx.closePath();
-      const hillGrad = ctx.createLinearGradient(0, height * 0.65, 0, height);
-      hillGrad.addColorStop(0, "#22C55E");
-      hillGrad.addColorStop(1, "#15803D");
-      ctx.fillStyle = hillGrad;
-      ctx.fill();
-    }
-
-    // 5. Animated 3D Character Rig (Breathing, Walking/Bobbing, Blinking Eyes, Waving Arm, and Real-Time Lip-Sync Mouth!)
-    const isMascot =
-      take.personagem_voz.toLowerCase().includes("mascote") ||
-      take.numero_take === 1 ||
-      take.numero_take === project.takes.length;
-    const isJesus =
-      take.personagem_voz.toLowerCase().includes("jesus") ||
-      promptLower.includes("jesus");
-
-    const charCenterX =
-      width * 0.5 + Math.sin(progressRatio * Math.PI * 2) * 22;
-    const walkBobY = Math.abs(Math.sin(progressRatio * Math.PI * 8)) * 14;
-    const charBaseY = height * 0.72 - walkBobY;
-    const scaleUnit = Math.min(width, height) / 720;
-
-    ctx.save();
-    ctx.translate(charCenterX, charBaseY);
-    ctx.scale(scaleUnit, scaleUnit);
-
-    // Subtle Golden Halo if Jesus
-    if (isJesus) {
-      const haloGrad = ctx.createRadialGradient(0, -165, 20, 0, -165, 115);
-      haloGrad.addColorStop(0, "rgba(253, 224, 71, 0.55)");
-      haloGrad.addColorStop(1, "rgba(253, 224, 71, 0)");
-      ctx.fillStyle = haloGrad;
-      ctx.beginPath();
-      ctx.arc(0, -165, 115, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // Animated Waving Right Arm
-    const armAngle = -0.45 + Math.sin(progressRatio * Math.PI * 10) * 0.35;
-    ctx.save();
-    ctx.translate(68, -75);
-    ctx.rotate(armAngle);
-    ctx.fillStyle = "#FDBA74";
-    ctx.beginPath();
-    ctx.roundRect(0, -14, 78, 28, 14);
-    ctx.fill();
-    // Hand
-    ctx.beginPath();
-    ctx.arc(78, 0, 17, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-
-    // Left Arm
-    const leftArmAngle = 0.35 + Math.cos(progressRatio * Math.PI * 6) * 0.15;
-    ctx.save();
-    ctx.translate(-68, -75);
-    ctx.rotate(leftArmAngle);
-    ctx.fillStyle = "#FDBA74";
-    ctx.beginPath();
-    ctx.roundRect(-78, -14, 78, 28, 14);
-    ctx.fill();
-    ctx.beginPath();
-    ctx.arc(-78, 0, 17, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-
-    // Torso / Tunic / Bright Yellow Mascot T-Shirt
-    ctx.fillStyle = isMascot
-      ? "#FACC15"
-      : isJesus
-      ? "#F8FAFC"
-      : "#D6D3D1";
-    ctx.beginPath();
-    ctx.roundRect(-76, -110, 152, 135, 34);
-    ctx.fill();
-
-    // Collar or Sky-Blue Sash
-    if (isMascot) {
-      ctx.strokeStyle = "#EA580C";
-      ctx.lineWidth = 8;
-      ctx.beginPath();
-      ctx.arc(0, -108, 36, 0.1 * Math.PI, 0.9 * Math.PI);
-      ctx.stroke();
-    } else if (isJesus) {
-      ctx.fillStyle = "#38BDF8";
-      ctx.beginPath();
-      ctx.moveTo(-65, -108);
-      ctx.lineTo(-20, -108);
-      ctx.lineTo(65, 20);
-      ctx.lineTo(20, 20);
-      ctx.closePath();
-      ctx.fill();
-    }
-
-    // 3D Shaded Head
-    const headGrad = ctx.createRadialGradient(-18, -185, 15, 0, -170, 82);
-    headGrad.addColorStop(0, "#FED7AA");
-    headGrad.addColorStop(1, "#FB923C");
-    ctx.fillStyle = headGrad;
-    ctx.beginPath();
-    ctx.arc(0, -172, 74, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Rosy Pixar Cheeks
-    ctx.fillStyle = "rgba(244, 63, 94, 0.28)";
-    ctx.beginPath();
-    ctx.arc(-42, -155, 16, 0, Math.PI * 2);
-    ctx.arc(42, -155, 16, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Voluminous Curly Hair
-    ctx.fillStyle = isJesus ? "#573B26" : "#3E2723";
-    const curls = [
-      [-55, -215, 30],
-      [-28, -235, 36],
-      [8, -240, 38],
-      [42, -230, 34],
-      [62, -205, 28],
-      [-68, -185, 24],
-      [68, -185, 24],
-    ];
-    curls.forEach(([cx, cy, cr]) => {
-      ctx.beginPath();
-      ctx.arc(cx, cy, cr, 0, Math.PI * 2);
-      ctx.fill();
-    });
-
-    // Expressive Blinking Eyes
-    const isBlinking =
-      (progressRatio > 0.28 && progressRatio < 0.31) ||
-      (progressRatio > 0.72 && progressRatio < 0.75);
-    const lookOffsetX = Math.sin(progressRatio * Math.PI * 4) * 3;
-
-    if (isBlinking) {
-      ctx.strokeStyle = "#3E2723";
-      ctx.lineWidth = 5;
-      ctx.beginPath();
-      ctx.moveTo(-40, -175);
-      ctx.lineTo(-14, -175);
-      ctx.moveTo(14, -175);
-      ctx.lineTo(40, -175);
-      ctx.stroke();
-    } else {
-      // Whites of eyes
-      ctx.fillStyle = "#FFFFFF";
-      ctx.beginPath();
-      ctx.ellipse(-27, -175, 16, 19, 0, 0, Math.PI * 2);
-      ctx.ellipse(27, -175, 16, 19, 0, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Expressive Iris & Pupil
-      ctx.fillStyle = "#451A03";
-      ctx.beginPath();
-      ctx.arc(-27 + lookOffsetX, -175, 9.5, 0, Math.PI * 2);
-      ctx.arc(27 + lookOffsetX, -175, 9.5, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Pixar Eye Catchlight Sparkle
-      ctx.fillStyle = "#FFFFFF";
-      ctx.beginPath();
-      ctx.arc(-30 + lookOffsetX, -180, 3.8, 0, Math.PI * 2);
-      ctx.arc(24 + lookOffsetX, -180, 3.8, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // Eyebrows (Moving expressively with speech)
-    const browLift = Math.abs(Math.sin(progressRatio * Math.PI * 12)) * 5;
-    ctx.strokeStyle = "#3E2723";
-    ctx.lineWidth = 5.5;
-    ctx.lineCap = "round";
-    ctx.beginPath();
-    ctx.moveTo(-42, -198 - browLift);
-    ctx.quadraticCurveTo(-27, -206 - browLift, -12, -198 - browLift);
-    ctx.moveTo(12, -198 - browLift);
-    ctx.quadraticCurveTo(27, -206 - browLift, 42, -198 - browLift);
-    ctx.stroke();
-
-    // Cute Pixar Nose
-    ctx.fillStyle = "#F97316";
-    ctx.beginPath();
-    ctx.ellipse(0, -158, 8, 6, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Real-Time Lip-Sync Animated Mouth (Opens and closes dynamically with the PT-BR speech rhythm!)
-    const mouthOpen =
-      take.tipo_audio === "lip_sync" && progressRatio < 0.92
-        ? 4 + Math.abs(Math.sin(progressRatio * Math.PI * 28)) * 16
-        : 4;
-    ctx.fillStyle = "#7F1D1D";
-    ctx.beginPath();
-    ctx.ellipse(0, -134, 18, mouthOpen, 0, 0, Math.PI);
-    ctx.fill();
-
-    // Upper teeth & tongue inside mouth when open
-    if (mouthOpen > 8) {
-      ctx.fillStyle = "#FFFFFF";
-      ctx.fillRect(-11, -134, 22, 4);
-      ctx.fillStyle = "#FB7185";
-      ctx.beginPath();
-      ctx.arc(0, -134 + mouthOpen * 0.65, 8, 0, Math.PI, false);
-      ctx.fill();
-    }
-
-    ctx.restore();
-  };
-
   // Draw 100% Clean 3D Pixar Movie Frame (Supports Veo MP4, 3D Scene Image with Dynamic Motion, OR Built-in Free 3D Character Puppet Animator!)
   const drawCanvasFrame = (
     progressRatio: number,
@@ -636,7 +344,15 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
       ctx.restore();
     } else {
       // Built-in Free 3D Character & Lip-Sync Animator (100% Free, Zero API Prepayment Required!)
-      drawProceduralAnimated3DScene(ctx, width, height, progressRatio, takeToDraw);
+      drawProceduralAnimated3DScene(
+        ctx,
+        width,
+        height,
+        progressRatio,
+        takeToDraw,
+        project.tema,
+        project.takes.length
+      );
     }
 
     // 2. Subtle Color Grading Overlay
@@ -768,13 +484,18 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
 
       const result = await response.json();
       if (!response.ok || !result.audioDataUrl) {
+        checkResponseForCreditDepletion(response.status, result);
         throw new Error(result.error || "Erro ao sintetizar voz PT-BR.");
       }
 
+      creditDepletedAbortRef.current = false;
+      onCreditAlert?.(null);
       onUpdateTakeAudio(takeIdx, result.audioDataUrl);
       return result.audioDataUrl;
     } catch (err: any) {
-      setStatusError(err.message || "Falha ao gerar áudio WAV.");
+      const msg = err.message || "Falha ao gerar áudio WAV.";
+      checkResponseForCreditDepletion(0, { error: msg });
+      setStatusError(msg);
       return null;
     } finally {
       setSynthesizingTake(null);
@@ -804,13 +525,18 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
 
       const result = await response.json();
       if (!response.ok || !result.imageUrl) {
+        checkResponseForCreditDepletion(response.status, result);
         throw new Error(result.error || "Erro ao renderizar cena 3D.");
       }
 
+      creditDepletedAbortRef.current = false;
+      onCreditAlert?.(null);
       onUpdateTakeImage(takeIdx, result.imageUrl);
       return result.imageUrl;
     } catch (err: any) {
-      setStatusError(err.message || "Falha ao renderizar cena 3D.");
+      const msg = err.message || "Falha ao renderizar cena 3D.";
+      checkResponseForCreditDepletion(0, { error: msg });
+      setStatusError(msg);
       return null;
     } finally {
       setRenderingImageTake(null);
@@ -848,16 +574,21 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
 
       const result = await response.json();
       if (!response.ok || !result.videoDataUrl) {
+        checkResponseForCreditDepletion(response.status, result);
         throw new Error(
           result.error ||
             "Não foi possível renderizar o clipe em movimento Veo neste momento."
         );
       }
 
+      creditDepletedAbortRef.current = false;
+      onCreditAlert?.(null);
       onUpdateTakeVeoVideo(takeIdx, result.videoDataUrl);
       return result.videoDataUrl;
     } catch (err: any) {
-      setStatusError(err.message || "Falha ao gerar vídeo em movimento Veo.");
+      const msg = err.message || "Falha ao gerar vídeo em movimento Veo.";
+      checkResponseForCreditDepletion(0, { error: msg });
+      setStatusError(msg);
       return null;
     } finally {
       setRenderingVeoTake(null);
@@ -870,6 +601,7 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
   ) => {
     if (buildingFullMedia) return;
     const activeMode = overrideMode || creditMode;
+    creditDepletedAbortRef.current = false;
     setBuildingFullMedia(true);
     setStatusError(null);
     setIsPlaying(false);
@@ -891,7 +623,10 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
           (activeMode === "smart_hybrid" && isKeyTake);
 
         let veoUrl: string | null = tk.veoVideoUrl || null;
-        let imgUrl: string | null = tk.sceneImageUrl || null;
+        let imgUrl: string | null =
+          tk.sceneImageUrl && !tk.sceneImageUrl.startsWith("data:image/svg+xml")
+            ? tk.sceneImageUrl
+            : null;
 
         if (shouldRenderVeoMp4 && !veoUrl) {
           const durSec = resolveOptimalVeoDurationSeconds(
@@ -904,6 +639,13 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
             }/${total}...`
           );
           veoUrl = await handleGenerateVeoClip(i, tk);
+          if (creditDepletedAbortRef.current) {
+            throw new Error(
+              "⚠️ Renderização pausada no Take 0" +
+                (i + 1) +
+                ": Saldo de Créditos da API Google Gemini esgotado. Recarregue os créditos em aistudio.google.com/billing para continuar."
+            );
+          }
         }
 
         if (!veoUrl && !imgUrl) {
@@ -911,6 +653,13 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
             `Renderizando Cena 3D Pixar Limpa do Take 0${i + 1}/${total}...`
           );
           imgUrl = await handleGenerateTakeImage(i, tk);
+          if (creditDepletedAbortRef.current) {
+            throw new Error(
+              "⚠️ Renderização pausada no Take 0" +
+                (i + 1) +
+                ": Saldo de Créditos da API Google Gemini esgotado. Recarregue os créditos em aistudio.google.com/billing para continuar."
+            );
+          }
         }
 
         localVeoVideos.push(veoUrl);
@@ -927,6 +676,13 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
             }/${total}...`
           );
           audUrl = await handleGenerateTakeTTS(i, tk);
+          if (creditDepletedAbortRef.current) {
+            throw new Error(
+              "⚠️ Renderização pausada no Take 0" +
+                (i + 1) +
+                ": Saldo de Créditos da API Google Gemini esgotado. Recarregue os créditos em aistudio.google.com/billing para continuar."
+            );
+          }
         }
         localAudios.push(audUrl);
       }
@@ -1065,13 +821,17 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
 
       for (let tIdx = 0; tIdx < project.takes.length; tIdx++) {
         const take = project.takes[tIdx];
+        const rawImgUrl = takeImageUrls?.[tIdx] ?? take.sceneImageUrl ?? null;
         let vUrl = takeVeoUrls?.[tIdx] ?? take.veoVideoUrl ?? null;
-        let iUrl = takeImageUrls?.[tIdx] ?? take.sceneImageUrl ?? null;
+        let iUrl =
+          rawImgUrl && !rawImgUrl.startsWith("data:image/svg+xml")
+            ? rawImgUrl
+            : null;
         let aUrl = takeAudioUrls?.[tIdx] ?? take.audioUrl ?? null;
 
-        if (!vUrl && !iUrl) {
+        if (!vUrl && !iUrl && !creditDepletedAbortRef.current) {
           setBuildStepText(
-            `Gerando Cena 3D Pixar do Take 0${tIdx + 1}/${project.takes.length} para não faltar imagem...`
+            `Gerando Cena 3D Pixar Real do Take 0${tIdx + 1}/${project.takes.length}...`
           );
           try {
             iUrl = await handleGenerateTakeImage(tIdx, take);
@@ -1080,6 +840,7 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
 
         const needsTtsVoice =
           !aUrl &&
+          !creditDepletedAbortRef.current &&
           (!vUrl || take.tipo_audio === "voice_over" || !preferVeoNativeAudio);
         if (needsTtsVoice) {
           setBuildStepText(
@@ -1404,10 +1165,13 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
 
       const result = await response.json();
       if (!response.ok || !result.success) {
+        checkResponseForCreditDepletion(response.status, result);
         throw new Error(
           result.error || "Não foi possível aplicar a edição de IA."
         );
       }
+      creditDepletedAbortRef.current = false;
+      onCreditAlert?.(null);
 
       const { resumo_edicao_ptbr, post_production_config, updated_takes } =
         result.data;
@@ -1467,15 +1231,10 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
   };
 
   const handleDownloadCompleteVideo = async () => {
-    let blob = assembledVideoBlob;
-    if (!blob && project.compiledVideoUrl) {
-      try {
-        const resp = await fetch(project.compiledVideoUrl);
-        if (resp.ok) {
-          blob = await resp.blob();
-        }
-      } catch {}
-    }
+    let blob = await resolveProjectVideoBlob(
+      assembledVideoBlob,
+      project.compiledVideoUrl
+    );
     if (!blob) {
       blob = await recordFullProjectWebmWithAudio();
     }
@@ -1538,15 +1297,12 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
       }
 
       // 2. Obtain the final video Blob (if the 3D thumbnail was just generated now and wasn't in the recorded video yet, re-record with the new cover!)
-      let blob = thumbWasJustGenerated ? null : assembledVideoBlob;
-      if (!blob && !thumbWasJustGenerated && project.compiledVideoUrl) {
-        try {
-          const resp = await fetch(project.compiledVideoUrl);
-          if (resp.ok) {
-            blob = await resp.blob();
-          }
-        } catch {}
-      }
+      let blob = thumbWasJustGenerated
+        ? null
+        : await resolveProjectVideoBlob(
+            assembledVideoBlob,
+            project.compiledVideoUrl
+          );
       if (!blob) {
         blob = await recordFullProjectWebmWithAudio(
           undefined,
@@ -1609,15 +1365,10 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
 
     setIsSendingDiscord(true);
     try {
-      let blob = assembledVideoBlob;
-      if (!blob && project.compiledVideoUrl) {
-        try {
-          const resp = await fetch(project.compiledVideoUrl);
-          if (resp.ok) {
-            blob = await resp.blob();
-          }
-        } catch {}
-      }
+      let blob = await resolveProjectVideoBlob(
+        assembledVideoBlob,
+        project.compiledVideoUrl
+      );
       if (!blob) {
         blob = await recordFullProjectWebmWithAudio();
       }
