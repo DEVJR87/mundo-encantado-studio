@@ -40,6 +40,12 @@ export type SubtitleStyleType =
 
 export type MusicMoodType =
   | "auto_smart"
+  | "real_orchestra_mp3"
+  | "real_piano_mp3"
+  | "real_guitar_mp3"
+  | "real_lullaby_mp3"
+  | "real_adventure_mp3"
+  | "custom_uploaded_mp3"
   | "gentle_lullaby"
   | "joyful_adventure"
   | "miracle_strings"
@@ -73,6 +79,9 @@ export interface PostProductionConfig {
   animatedCtaCard?: boolean;
   retentionProgressBar?: boolean;
   autoMusicDucking?: boolean;
+  customBgMusicUrl?: string;
+  customBgMusicName?: string;
+  bgMusicVolume?: number;
 }
 
 export interface CharacterSheet {

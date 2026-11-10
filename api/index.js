@@ -380,28 +380,45 @@ function extractYouTubeInfo(rawUrl) {
   return { videoId, isShorts, canonicalWatchUrl };
 }
 async function fetchYouTubeOembedMetadata(rawUrl) {
-  const { videoId, isShorts, canonicalWatchUrl } = extractYouTubeInfo(rawUrl);
+  const { videoId, isShorts: urlHasShorts, canonicalWatchUrl } = extractYouTubeInfo(rawUrl);
+  let isShorts = urlHasShorts;
   let title = "";
   let authorName = "";
   let thumbnailUrl = videoId ? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` : "";
   if (videoId) {
     try {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 5e3);
-      const oembedResp = await fetch(
-        `https://www.youtube.com/oembed?url=${encodeURIComponent(
-          canonicalWatchUrl
-        )}&format=json`,
-        { signal: controller.signal }
-      );
+      const timeout = setTimeout(() => controller.abort(), 4500);
+      const [oembedResp, shortsProbeResp] = await Promise.all([
+        fetch(
+          `https://www.youtube.com/oembed?url=${encodeURIComponent(
+            canonicalWatchUrl
+          )}&format=json`,
+          { signal: controller.signal }
+        ).catch(() => null),
+        !isShorts ? fetch(`https://www.youtube.com/shorts/${videoId}`, {
+          method: "HEAD",
+          redirect: "manual",
+          headers: {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+          },
+          signal: controller.signal
+        }).catch(() => null) : Promise.resolve(null)
+      ]);
       clearTimeout(timeout);
-      if (oembedResp.ok) {
+      if (oembedResp && oembedResp.ok) {
         const meta = await oembedResp.json();
         title = String(meta?.title || "").trim();
         authorName = String(meta?.author_name || "").trim();
         if (meta?.thumbnail_url) {
           thumbnailUrl = String(meta.thumbnail_url);
         }
+        if (Number(meta?.height) > Number(meta?.width) || /#shorts|\bshorts\b/i.test(title)) {
+          isShorts = true;
+        }
+      }
+      if (shortsProbeResp && shortsProbeResp.status === 200) {
+        isShorts = true;
       }
     } catch {
     }
@@ -492,69 +509,58 @@ app.post("/api/youstory/analyze-youtube-reference", async (req, res) => {
       type: Type.OBJECT,
       properties: {
         tema_sugerido_ptbr: { type: Type.STRING },
+        resumo_adaptacao_historia_ptbr: { type: Type.STRING },
         estilo_narracao_sugerido: {
           type: Type.STRING,
           description: "narracao_100_pura, voice_over_narrador, narracao_oracao_suave, lip_sync_1a_pessoa, dialogo_misto, ou dialogo_100_personagens"
         },
         modelo_sugerido: { type: Type.INTEGER },
         proporcao_sugerida: { type: Type.STRING },
+        takes_sugeridos: { type: Type.INTEGER },
         formula_viral_resumo: { type: Type.STRING },
         instrucao_clonagem_estilo: { type: Type.STRING }
       },
       required: [
         "tema_sugerido_ptbr",
+        "resumo_adaptacao_historia_ptbr",
         "estilo_narracao_sugerido",
         "modelo_sugerido",
         "proporcao_sugerida",
+        "takes_sugeridos",
         "formula_viral_resumo",
         "instrucao_clonagem_estilo"
       ]
     };
     const promptText = `Voc\xEA \xE9 o Diretor Criativo do canal infantil crist\xE3o 3D Pixar "Mundo Encantado (YouStoryAI)" (p\xFAblico 2 a 8 anos, 100% PT-BR).
 Analise este v\xEDdeo de refer\xEAncia do YouTube:
-- Link: ${meta.canonicalWatchUrl} (${meta.isShorts ? "YouTube Shorts Vertical 9:16" : "V\xEDdeo YouTube"})
+- Link: ${meta.canonicalWatchUrl} (${meta.isShorts ? "Detectado como YouTube Shorts Vertical 9:16" : "V\xEDdeo do YouTube"})
 - T\xEDtulo Original Detectado: "${meta.title || "V\xEDdeo de Refer\xEAncia YouTube"}"
 - Canal de Origem: "${meta.authorName || "Canal YouTube"}"
-${temaOpcional ? `- Tema solicitado pelo utilizador para aplicar esta f\xF3rmula: "${temaOpcional}"` : ""}
+${temaOpcional ? `- Tema solicitado pelo utilizador para adaptar com esta refer\xEAncia: "${temaOpcional}"` : ""}
 
-Sua tarefa \xE9 fazer uma Engenharia Reversa Criativa (sem pl\xE1gio) para criarmos uma vers\xE3o 100% original e in\xE9dita no universo 3D Pixar do Mundo Encantado com a MESMA F\xD3RMULA DE RETEN\xC7\xC3O, RITMO E ESTILO NARRATIVO deste v\xEDdeo:
-1. "tema_sugerido_ptbr": Sugira um tema b\xEDblico/infantil irresist\xEDvel em PT-BR inspirado neste v\xEDdeo (ou adapte para "${temaOpcional}" se foi informado).
-2. "estilo_narracao_sugerido": Escolha entre "narracao_100_pura" (100% apenas narrador contando a hist\xF3ria), "voice_over_narrador" (narrador na hist\xF3ria + mascote), "narracao_oracao_suave" (ora\xE7\xE3o/devocional em off), "lip_sync_1a_pessoa" (personagem falando em 1\xAA pessoa), "dialogo_misto" ou "dialogo_100_personagens".
-3. "modelo_sugerido": 1 (Hist\xF3ria Completa 16:9), 2 (Vlog 1\xAA Pessoa 16:9), 3 (Ora\xE7\xE3o/F\xE9 16:9), 4 (Relato 1\xAA Pessoa Short 9:16) ou 5 (Curiosidade Express Short 9:16).
-4. "proporcao_sugerida": "${meta.isShorts ? "9:16" : "16:9"}".
-5. "formula_viral_resumo": Explique em 2 frases curtas (PT-BR) como funciona o gancho, o ritmo e o estilo de narra\xE7\xE3o deste v\xEDdeo.
-6. "instrucao_clonagem_estilo": Escreva diretrizes detalhadas para o nosso Roteirista replicar o ritmo, o tipo de gancho inicial, a cad\xEAncia das frases e a estrutura emocional deste v\xEDdeo de refer\xEAncia.`;
-    let response;
-    try {
-      response = await generateWithResilience({
-        primaryModel: "gemini-3.8-flash",
-        fallbackModel: "gemini-3.1-flash-lite",
-        contents: [
-          {
-            fileData: {
-              fileUri: meta.canonicalWatchUrl,
-              mimeType: "video/*"
-            }
-          },
-          { text: promptText }
-        ],
-        config: {
-          responseMimeType: "application/json",
-          responseSchema: analysisSchema
-        }
-      });
-    } catch {
-      response = await generateWithResilience({
-        primaryModel: "gemini-3.8-flash",
-        fallbackModel: "gemini-3.1-flash-lite",
-        contents: promptText,
-        config: {
-          responseMimeType: "application/json",
-          responseSchema: analysisSchema
-        }
-      });
-    }
+Sua tarefa \xE9 fazer uma Engenharia Reversa Criativa (sem pl\xE1gio) para criarmos uma vers\xE3o 100% original e in\xE9dita no universo 3D Pixar do Mundo Encantado adaptada \xE0 HIST\xD3RIA, TEMA, FORMATO e ESTILO NARRATIVO deste v\xEDdeo:
+1. "tema_sugerido_ptbr": O tema central da hist\xF3ria adaptado em PT-BR (ex: se o v\xEDdeo \xE9 "Jesus loves the kids | Let the little children come to me", sugira "Jesus e o Abra\xE7o das Crian\xE7as: Deixai Vir a Mim os Pequeninos", ou adapte para "${temaOpcional}" se foi informado).
+2. "resumo_adaptacao_historia_ptbr": Descreva em 1 a 2 frases em PT-BR o arco da hist\xF3ria que vamos criar (como come\xE7a, o momento mais emocionante da cena e a li\xE7\xE3o de amor/f\xE9) para o utilizador poder editar se quiser.
+3. "estilo_narracao_sugerido": Escolha entre "narracao_100_pura" (100% apenas narrador contando a hist\xF3ria), "voice_over_narrador" (narrador na hist\xF3ria + mascote), "narracao_oracao_suave" (ora\xE7\xE3o/devocional em off), "lip_sync_1a_pessoa" (personagem falando em 1\xAA pessoa), "dialogo_misto" ou "dialogo_100_personagens".
+4. "proporcao_sugerida": Se for um Short ou v\xEDdeo curto vertical, retorne OBRIGATORIAMENTE "9:16". Caso seja um filme longo horizontal, retorne "16:9".
+5. "takes_sugeridos": Se for Short ("9:16"), retorne 6 (48 segundos) ou 5 (40 segundos). Se for horizontal longo ("16:9"), retorne 12 ou 15.
+6. "modelo_sugerido": Se "9:16", retorne 4 (Short Narrativo 48s) ou 5 (Short Curiosidade 40s). NUNCA sugira Modelo 1 para um Short 9:16! Se "16:9", retorne 1, 2 ou 3.
+7. "formula_viral_resumo": Explique em 2 frases curtas (PT-BR) como funciona o gancho, a emo\xE7\xE3o visual e o ritmo deste v\xEDdeo.
+8. "instrucao_clonagem_estilo": Diretrizes detalhadas para o nosso Roteirista criar uma hist\xF3ria parecida com a deste v\xEDdeo (mesmo clima emocional, tipo de cenas, ritmo e li\xE7\xE3o), adaptada ao universo 3D Pixar do Mundo Encantado.`;
+    const response = await generateWithResilience({
+      primaryModel: "gemini-3.1-flash-lite",
+      fallbackModel: "gemini-3.8-flash",
+      contents: promptText,
+      config: {
+        responseMimeType: "application/json",
+        responseSchema: analysisSchema
+      }
+    });
     const parsed = JSON.parse((response.text ?? "{}").trim());
+    const finalIsShorts = meta.isShorts || parsed.proporcao_sugerida === "9:16";
+    const finalProporcao = finalIsShorts ? "9:16" : "16:9";
+    const finalTakes = finalIsShorts ? parsed.takes_sugeridos === 5 ? 5 : 6 : Number(parsed.takes_sugeridos) >= 8 ? Number(parsed.takes_sugeridos) : 12;
+    const finalModelo = finalIsShorts ? parsed.modelo_sugerido === 5 ? 5 : 4 : parsed.modelo_sugerido >= 1 && parsed.modelo_sugerido <= 3 ? parsed.modelo_sugerido : 1;
     return res.json({
       success: true,
       reference: {
@@ -563,8 +569,11 @@ Sua tarefa \xE9 fazer uma Engenharia Reversa Criativa (sem pl\xE1gio) para criar
         title: meta.title || parsed.tema_sugerido_ptbr || "V\xEDdeo de Refer\xEAncia",
         authorName: meta.authorName || "YouTube",
         thumbnailUrl: meta.thumbnailUrl,
-        isShorts: meta.isShorts,
-        ...parsed
+        isShorts: finalIsShorts,
+        ...parsed,
+        proporcao_sugerida: finalProporcao,
+        takes_sugeridos: finalTakes,
+        modelo_sugerido: finalModelo
       }
     });
   } catch (error) {
@@ -586,6 +595,9 @@ app.post("/api/youstory/generate", async (req, res) => {
       opcaoModelo5 = "Op\xE7\xE3o 2 (Em Primeira Pessoa / Lip-Sync)",
       youtubeReferenceUrl = "",
       youtubeReferenceAnalysis = null,
+      youtubeCustomProporcao,
+      youtubeCustomTakesCount,
+      youtubeAdaptationNotes = "",
       customModelConfig
     } = req.body;
     let tema = String(rawTema || "").trim();
@@ -604,7 +616,7 @@ app.post("/api/youstory/generate", async (req, res) => {
     }
     const modelNum = Number(modelo) || 5;
     const defaultIsVertical = modelNum === 4 || modelNum === 5;
-    const proporcao = customModelConfig?.proporcao === "9:16" || customModelConfig?.proporcao === "16:9" ? customModelConfig.proporcao : defaultIsVertical ? "9:16" : "16:9";
+    const proporcao = cleanYtUrl && (youtubeCustomProporcao === "9:16" || youtubeCustomProporcao === "16:9") ? youtubeCustomProporcao : cleanYtUrl && (youtubeReferenceAnalysis?.proporcao_sugerida === "9:16" || ytMeta?.isShorts) ? "9:16" : customModelConfig?.proporcao === "9:16" || customModelConfig?.proporcao === "16:9" ? customModelConfig.proporcao : defaultIsVertical ? "9:16" : "16:9";
     const isVertical = proporcao === "9:16";
     const aspectPrefix = isVertical ? "Vertical 9:16 aspect ratio" : "16:9 widescreen aspect ratio";
     const validSpeechStyles = [
@@ -618,6 +630,10 @@ app.post("/api/youstory/generate", async (req, res) => {
     let effectiveSpeechStyle = "dialogo_misto";
     if (validSpeechStyles.includes(estiloNarracao)) {
       effectiveSpeechStyle = estiloNarracao;
+    } else if (cleanYtUrl && youtubeReferenceAnalysis?.estilo_narracao_sugerido && validSpeechStyles.includes(
+      youtubeReferenceAnalysis.estilo_narracao_sugerido
+    )) {
+      effectiveSpeechStyle = youtubeReferenceAnalysis.estilo_narracao_sugerido;
     } else if (customModelConfig?.estiloFala && validSpeechStyles.includes(customModelConfig.estiloFala)) {
       effectiveSpeechStyle = customModelConfig.estiloFala;
     } else if (modelNum === 3) {
@@ -636,7 +652,10 @@ app.post("/api/youstory/generate", async (req, res) => {
       4: 6,
       5: 5
     };
-    const customTakesCount = Number(customModelConfig?.takesCount) || defaultTakesByModel[modelNum] || 6;
+    const customTakesCount = cleanYtUrl && Number(youtubeCustomTakesCount) >= 3 ? Math.min(18, Math.max(3, Number(youtubeCustomTakesCount))) : cleanYtUrl && Number(youtubeReferenceAnalysis?.takes_sugeridos) >= 3 ? Math.min(
+      18,
+      Math.max(3, Number(youtubeReferenceAnalysis.takes_sugeridos))
+    ) : Number(customModelConfig?.takesCount) || defaultTakesByModel[modelNum] || 6;
     const totalSeconds = customTakesCount * 8;
     const penultimateTake = Math.max(2, customTakesCount - 1);
     const speechDirective = buildSpeechStyleDirective(
@@ -645,7 +664,17 @@ app.post("/api/youstory/generate", async (req, res) => {
       customTakesCount,
       totalSeconds
     );
-    const takesCountRule = `MODELO ${modelNum} CONFIGURADO (${customModelConfig?.nome || `Modelo ${modelNum}`} | Propor\xE7\xE3o ${proporcao} | EXATAMENTE ${customTakesCount} Takes de 8s = ${totalSeconds} Segundos no total):
+    const takesCountRule = cleanYtUrl ? `MODO ESPECIAL ATIVO: V\xCDDEO BASEADO EM MODELO DO YOUTUBE (Propor\xE7\xE3o ${proporcao} | EXATAMENTE ${customTakesCount} Takes de 8s = ${totalSeconds} Segundos no total):
+DIRETIVA OBRIGAT\xD3RIA DE NARRA\xC7\xC3O / ESTILO DE FALA (PRIORIDADE M\xC1XIMA):
+${speechDirective.styleRuleText}
+
+COMO ADAPTAR A HIST\xD3RIA AO V\xCDDEO MODELO DO YOUTUBE:
+- Adapte a hist\xF3ria "${tema}" seguindo fielmente o clima emocional, ritmo de cenas e estilo narrativo do v\xEDdeo de refer\xEAncia!
+${youtubeAdaptationNotes ? `- Notas de Adapta\xE7\xE3o da Hist\xF3ria definidas pelo utilizador: ${youtubeAdaptationNotes}` : youtubeReferenceAnalysis?.resumo_adaptacao_historia_ptbr ? `- Arco da Hist\xF3ria a Desenvolver: ${youtubeReferenceAnalysis.resumo_adaptacao_historia_ptbr}` : ""}
+ARQUITETURA EL\xC1STICA OBRIGAT\xD3RIA PARA CABER EXATAMENTE EM ${customTakesCount} TAKES (${totalSeconds}s) SEM CORTAR A HIST\xD3RIA:
+${speechDirective.take01RuleText}
+- TAKES DO MEIO (Take 02 at\xE9 Take 0${penultimateTake}): Voc\xEA tem exatos ${customTakesCount - 2} takes centrais para desenvolver a hist\xF3ria COMPLETA inspirada na refer\xEAncia (In\xEDcio envolvente -> Cl\xEDmax emocionante -> Conclus\xE3o e li\xE7\xE3o de amor/f\xE9 clara no Take 0${penultimateTake}). NUNCA deixe a hist\xF3ria incompleta ou cortada no meio!
+${speechDirective.lastTakeRuleText}` : `MODELO ${modelNum} CONFIGURADO (${customModelConfig?.nome || `Modelo ${modelNum}`} | Propor\xE7\xE3o ${proporcao} | EXATAMENTE ${customTakesCount} Takes de 8s = ${totalSeconds} Segundos no total):
 CONCEITO DO MODELO: ${customModelConfig?.conceitoInstrucao || "Hist\xF3ria b\xEDblica e moral em 3D Pixar com gancho forte nos primeiros 3 segundos, desenvolvimento emocionante e chamada final."}
 DIRETIVA OBRIGAT\xD3RIA DE NARRA\xC7\xC3O / ESTILO DE FALA (PRIORIDADE M\xC1XIMA):
 ${speechDirective.styleRuleText}
@@ -659,11 +688,12 @@ ${speechDirective.take01RuleText}
 - TAKES DO MEIO (Take 02 at\xE9 Take 0${penultimateTake}): Voc\xEA tem exatos ${customTakesCount - 2} takes centrais para contar a hist\xF3ria COMPLETA (In\xEDcio do acontecimento -> Cl\xEDmax visual emocionante -> Conclus\xE3o e li\xE7\xE3o moral/espiritual clara no Take 0${penultimateTake}). NUNCA deixe a hist\xF3ria incompleta ou cortada no meio!
 ${speechDirective.lastTakeRuleText}`;
     const youtubeReferenceBlock = cleanYtUrl ? `
-[MODELO DE REFER\xCANCIA YOUTUBE \u2014 CLONAR F\xD3RMULA E ESTILO NARRATIVO (ZERO PL\xC1GIO)]:
+[MODELO DE REFER\xCANCIA YOUTUBE \u2014 ADAPTAR HIST\xD3RIA, F\xD3RMULA E ESTILO NARRATIVO (ZERO PL\xC1GIO)]:
 - Link de Refer\xEAncia fornecido pelo utilizador: ${ytMeta?.canonicalWatchUrl || cleanYtUrl}
-${ytMeta?.title ? `- T\xEDtulo do V\xEDdeo de Refer\xEAncia: "${ytMeta.title}" (Canal: ${ytMeta.authorName || "YouTube"})` : ""}
+${ytMeta?.title ? `- T\xEDtulo Original do V\xEDdeo de Refer\xEAncia: "${ytMeta.title}" (Canal: ${ytMeta.authorName || "YouTube"})` : ""}
 ${youtubeReferenceAnalysis?.formula_viral_resumo ? `- F\xF3rmula Viral Detectada: ${youtubeReferenceAnalysis.formula_viral_resumo}` : ""}
-${youtubeReferenceAnalysis?.instrucao_clonagem_estilo ? `- Diretriz de Clonagem Criativa: ${youtubeReferenceAnalysis.instrucao_clonagem_estilo}` : "- Analise a estrutura de gancho, ritmo de cortes, estilo de narrativa e gatilhos de curiosidade deste v\xEDdeo de refer\xEAncia e aplique essa mesma estrutura vencedora de forma 100% original e in\xE9dita para o tema abaixo no universo 3D Pixar do Mundo Encantado."}
+${youtubeAdaptationNotes ? `- Adapta\xE7\xE3o da Hist\xF3ria Solicitada: ${youtubeAdaptationNotes}` : youtubeReferenceAnalysis?.resumo_adaptacao_historia_ptbr ? `- Resumo da Adapta\xE7\xE3o da Hist\xF3ria: ${youtubeReferenceAnalysis.resumo_adaptacao_historia_ptbr}` : ""}
+${youtubeReferenceAnalysis?.instrucao_clonagem_estilo ? `- Diretriz de Clonagem Criativa: ${youtubeReferenceAnalysis.instrucao_clonagem_estilo}` : "- Analise a estrutura de gancho, ritmo de cortes, estilo de narrativa e gatilhos emocionais deste v\xEDdeo de refer\xEAncia e crie uma hist\xF3ria parecida, 100% original e in\xE9dita para o tema abaixo no universo 3D Pixar do Mundo Encantado."}
 ` : "";
     const systemInstruction = `Voc\xEA \xE9 o motor central de produ\xE7\xE3o do canal "Mundo Encantado (YouStoryAI)", especializado em criar roteiros, prompts de gera\xE7\xE3o de v\xEDdeo em movimento para Google Veo / Omni Flash em estilo 3D Disney/Pixar, locu\xE7\xF5es e SEO para o p\xFAblico infantil (2 a 8 anos).
 

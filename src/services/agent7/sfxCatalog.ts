@@ -2,11 +2,13 @@ import { FlowTake, TransitionStyleType } from "../../data/initialProjects";
 
 // Synthesizes Realistic Transition Sound Effects (Page Turn Paper Rustle, Digital Glitch, Magic Whoosh, Cartoon Iris Pop, Wand Chime) 1:1 with Visual Transition Style
 export function triggerTransitionSFX(
-  audioCtx: AudioContext,
+  audioCtx: BaseAudioContext,
   destNode: AudioNode,
-  transitionStyle: TransitionStyleType = "page_turn"
+  transitionStyle: TransitionStyleType = "page_turn",
+  startTimeSec?: number
 ): void {
-  const now = audioCtx.currentTime;
+  const now =
+    typeof startTimeSec === "number" ? startTimeSec : audioCtx.currentTime;
 
   try {
     if (transitionStyle === "smooth_fade") {
@@ -224,15 +226,17 @@ export function playLiveTransitionSfxSample(
 
 // Synthesizes Clear, Audible Context-Aware Magical Sound Effects + Transition SFX across ALL takes
 export function triggerContextualTakeSFX(
-  audioCtx: AudioContext,
+  audioCtx: BaseAudioContext,
   destNode: AudioNode,
   _take: FlowTake,
   takeIdx: number,
   totalTakes: number,
   _variationSeed = 1,
-  transitionStyle: TransitionStyleType = "page_turn"
+  transitionStyle: TransitionStyleType = "page_turn",
+  startTimeSec?: number
 ): void {
-  const now = audioCtx.currentTime;
+  const now =
+    typeof startTimeSec === "number" ? startTimeSec : audioCtx.currentTime;
 
   try {
     // 1. TAKE 01 (Opening Hook): Bright Rising Magical Harp Glissando
@@ -255,7 +259,7 @@ export function triggerContextualTakeSFX(
     }
 
     // 2. EVERY TAKE CHANGE (Take 02 .. Final Take): Play the synchronized Transition SFX (Page Turn, Glitch, Whoosh, Iris, etc.)
-    triggerTransitionSFX(audioCtx, destNode, transitionStyle);
+    triggerTransitionSFX(audioCtx, destNode, transitionStyle, now);
 
     // 3. FINAL TAKE (Closing CTA + 3D Subscribe/Like Buttons): Also add Celebratory Golden Bell Chime
     if (takeIdx === totalTakes - 1) {

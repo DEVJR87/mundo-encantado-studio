@@ -11,10 +11,19 @@ export {
   MUSIC_THEMES_POOL,
   MUSIC_MOOD_OPTIONS,
   resolveMusicThemeForProject,
-  triggerPolyphonicMusicStep,
   playLiveMusicThemeSample,
+  stopLiveMusicThemeSample,
   type MusicThemeDefinition,
 } from "./agent7/musicCatalog";
+
+export {
+  getSavedCustomMusicTracks,
+  saveCustomMusicTrackToLibrary,
+  removeCustomMusicTrackFromLibrary,
+  resolveRealSoundtrackAudioBuffer,
+  scheduleRealSoundtrackInOfflineContext,
+  type SavedCustomMusicTrack,
+} from "./agent7/realMusicStudioEngine";
 
 export {
   SUBTITLE_STYLE_OPTIONS,

@@ -13,12 +13,14 @@ import {
 } from "lucide-react";
 import { AspectRatioType, ModelNumber } from "../data/initialProjects";
 import {
+  AnimationVisualStyle,
   buildDefaultGemCompetencia,
   buildElasticArcSummary,
   CustomModelConfig,
   DEFAULT_MODELS_CONFIG,
   ModelSpeechStyle,
   SPEECH_STYLE_OPTIONS,
+  VISUAL_STYLE_OPTIONS,
 } from "../services/modelConfigStorage";
 
 interface ModelConfigModalProps {
@@ -90,6 +92,7 @@ export const ModelConfigModal: React.FC<ModelConfigModalProps> = ({
       takesCount: 6,
       proporcao: "9:16",
       estiloFala: "lip_sync_1a_pessoa",
+      estiloVisual: "disney_pixar_3d",
       conceitoInstrucao: defaultConceito,
       gemCompetencia: buildDefaultGemCompetencia(
         nextId,
@@ -119,6 +122,7 @@ export const ModelConfigModal: React.FC<ModelConfigModalProps> = ({
       proporcao: src.proporcao,
       takesCount: src.takesCount,
       estiloFala: src.estiloFala,
+      estiloVisual: src.estiloVisual || "disney_pixar_3d",
       conceitoInstrucao: src.conceitoInstrucao,
       gemCompetencia: src.gemCompetencia,
     });
@@ -276,7 +280,7 @@ export const ModelConfigModal: React.FC<ModelConfigModalProps> = ({
 
         <form onSubmit={handleSave} className="space-y-4 text-xs">
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-            <div className="sm:col-span-6">
+            <div className="sm:col-span-4">
               <label className="block text-slate-400 mb-1 font-medium">
                 Nome do Modelo {editingModelId}:
               </label>
@@ -288,7 +292,7 @@ export const ModelConfigModal: React.FC<ModelConfigModalProps> = ({
               />
             </div>
 
-            <div className="sm:col-span-3">
+            <div className="sm:col-span-2">
               <label className="block text-slate-400 mb-1 font-medium">
                 Proporção:
               </label>
@@ -302,8 +306,8 @@ export const ModelConfigModal: React.FC<ModelConfigModalProps> = ({
                 }
                 className="w-full px-3 py-2 bg-slate-950/90 border border-white/[0.09] rounded-xl text-slate-100 focus:outline-none focus:border-amber-400/80 transition-all duration-150"
               >
-                <option value="9:16">9:16 (Vertical Shorts)</option>
-                <option value="16:9">16:9 (Horizontal Longo)</option>
+                <option value="9:16">9:16 (Vertical)</option>
+                <option value="16:9">16:9 (Horizontal)</option>
               </select>
             </div>
 
@@ -324,6 +328,28 @@ export const ModelConfigModal: React.FC<ModelConfigModalProps> = ({
                 {SPEECH_STYLE_OPTIONS.map((opt) => (
                   <option key={opt.id} value={opt.id}>
                     {opt.shortLabel}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="sm:col-span-3">
+              <label className="block text-amber-300 mb-1 font-medium">
+                Estilo Visual Infantil:
+              </label>
+              <select
+                value={draft.estiloVisual || "disney_pixar_3d"}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    estiloVisual: e.target.value as AnimationVisualStyle,
+                  })
+                }
+                className="w-full px-3 py-2 bg-slate-950/90 border border-amber-400/35 rounded-xl text-slate-100 focus:outline-none focus:border-amber-400/80 transition-all duration-150"
+              >
+                {VISUAL_STYLE_OPTIONS.map((vOpt) => (
+                  <option key={vOpt.id} value={vOpt.id}>
+                    {vOpt.shortLabel}
                   </option>
                 ))}
               </select>

@@ -30,6 +30,74 @@ let logoLoadPromise: Promise<HTMLImageElement | null> | null = null;
 let cachedVignetteCanvas: HTMLCanvasElement | null = null;
 let cachedVignetteKey = "";
 
+// Pre-rendered offscreen logo badge caches to avoid downscaling 1024x1024 PNG on every frame
+const cachedLogoBadgeMap = new Map<number, HTMLCanvasElement>();
+const cachedCircularLogoMap = new Map<number, HTMLCanvasElement>();
+
+function getOrCreateLogoBadgeCanvas(
+  size: number,
+  img: HTMLImageElement | null
+): HTMLCanvasElement | null {
+  if (typeof document === "undefined" || !img || !img.complete || img.naturalWidth <= 0) {
+    return null;
+  }
+  const key = Math.max(16, Math.round(size));
+  const existing = cachedLogoBadgeMap.get(key);
+  if (existing) return existing;
+  try {
+    const off = document.createElement("canvas");
+    off.width = key;
+    off.height = key;
+    const octx = off.getContext("2d");
+    if (octx) {
+      octx.imageSmoothingEnabled = true;
+      octx.imageSmoothingQuality = "high";
+      octx.drawImage(img, 0, 0, key, key);
+      cachedLogoBadgeMap.set(key, off);
+      return off;
+    }
+  } catch {}
+  return null;
+}
+
+function getOrCreateCircularLogoCanvas(
+  radius: number,
+  img: HTMLImageElement | null
+): HTMLCanvasElement | null {
+  if (typeof document === "undefined" || !img || !img.complete || img.naturalWidth <= 0) {
+    return null;
+  }
+  const r = Math.max(8, Math.round(radius));
+  const existing = cachedCircularLogoMap.get(r);
+  if (existing) return existing;
+  try {
+    const diam = r * 2;
+    const off = document.createElement("canvas");
+    off.width = diam;
+    off.height = diam;
+    const octx = off.getContext("2d");
+    if (octx) {
+      octx.imageSmoothingEnabled = true;
+      octx.imageSmoothingQuality = "high";
+      octx.save();
+      octx.beginPath();
+      octx.arc(r, r, r - 1, 0, Math.PI * 2);
+      octx.closePath();
+      octx.clip();
+      octx.drawImage(img, 0, 0, diam, diam);
+      octx.restore();
+      octx.strokeStyle = "#fde047";
+      octx.lineWidth = 2;
+      octx.beginPath();
+      octx.arc(r, r, r - 1, 0, Math.PI * 2);
+      octx.stroke();
+      cachedCircularLogoMap.set(r, off);
+      return off;
+    }
+  } catch {}
+  return null;
+}
+
 function getOrCreateVignetteCanvas(
   width: number,
   height: number
@@ -235,8 +303,9 @@ export function drawOfficialChannelLogoWatermark(
   ctx.arc(cx, cy + 3, badgeSize * 0.49, 0, Math.PI * 2);
   ctx.fill();
 
-  if (img && img.complete && img.naturalWidth > 0) {
-    ctx.drawImage(img, x, y, badgeSize, badgeSize);
+  const badgeCanvas = getOrCreateLogoBadgeCanvas(badgeSize, img);
+  if (badgeCanvas) {
+    ctx.drawImage(badgeCanvas, x, y, badgeSize, badgeSize);
 
     const sparklePulse = Math.max(
       0,
@@ -373,28 +442,17 @@ export function drawCharacterIntroLowerThird(
   const img = logoImg || getCachedOfficialChannelLogo();
   const avatarCenterX = baseX + iconBoxW * 0.52;
   const avatarCenterY = baseY + cardH * 0.5;
-  const avatarR = cardH * 0.36;
+  const avatarR = Math.round(cardH * 0.36);
 
-  if (img && img.complete && img.naturalWidth > 0) {
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(avatarCenterX, avatarCenterY, avatarR, 0, Math.PI * 2);
-    ctx.closePath();
-    ctx.clip();
+  const circularAvatar = getOrCreateCircularLogoCanvas(avatarR, img);
+  if (circularAvatar) {
     ctx.drawImage(
-      img,
+      circularAvatar,
       avatarCenterX - avatarR,
       avatarCenterY - avatarR,
       avatarR * 2,
       avatarR * 2
     );
-    ctx.restore();
-
-    ctx.strokeStyle = "#fde047";
-    ctx.lineWidth = 1.8;
-    ctx.beginPath();
-    ctx.arc(avatarCenterX, avatarCenterY, avatarR, 0, Math.PI * 2);
-    ctx.stroke();
   } else {
     drawMini4PointStar(
       ctx,
@@ -485,26 +543,15 @@ export function drawFinalTakeAnimatedCtaCard(
   const avatarCX = cardX + Math.round(cardH * 0.55);
   const avatarCY = cardY + Math.round(cardH * 0.5);
 
-  if (img && img.complete && img.naturalWidth > 0) {
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(avatarCX, avatarCY, avatarR, 0, Math.PI * 2);
-    ctx.closePath();
-    ctx.clip();
+  const circularAvatar = getOrCreateCircularLogoCanvas(avatarR, img);
+  if (circularAvatar) {
     ctx.drawImage(
-      img,
+      circularAvatar,
       avatarCX - avatarR,
       avatarCY - avatarR,
       avatarR * 2,
       avatarR * 2
     );
-    ctx.restore();
-
-    ctx.strokeStyle = "#fde047";
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(avatarCX, avatarCY, avatarR, 0, Math.PI * 2);
-    ctx.stroke();
   }
 
   const textStartX = avatarCX + avatarR + Math.round(cardH * 0.18);

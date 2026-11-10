@@ -38,6 +38,7 @@ import {
 } from "../services/youtubeAuth";
 import {
   blobToDataUrl,
+  compressImageDataUrlForApi,
   isCreditDepletionError,
   isRealRenderedThumbnail,
   loadImageElementSafe,
@@ -60,6 +61,7 @@ import {
   drawTakeTransitionOverlay,
   EMOTION_KEYWORDS,
   getCachedOfficialChannelLogo,
+  getSavedCustomMusicTracks,
   getSubtitleBadgePalette,
   MUSIC_MOOD_OPTIONS,
   PARTICLE_STYLE_OPTIONS,
@@ -67,10 +69,14 @@ import {
   playLiveTransitionSfxSample,
   preloadOfficialChannelLogo,
   resolveMusicThemeForProject,
+  resolveRealSoundtrackAudioBuffer,
+  saveCustomMusicTrackToLibrary,
+  SavedCustomMusicTrack,
+  scheduleRealSoundtrackInOfflineContext,
+  stopLiveMusicThemeSample,
   SUBTITLE_STYLE_OPTIONS,
   TRANSITION_STYLE_OPTIONS,
   triggerContextualTakeSFX,
-  triggerPolyphonicMusicStep,
   WATERMARK_POSITION_OPTIONS,
 } from "../services/agent7FinishingEngine";
 import {
@@ -114,6 +120,7 @@ interface VideoPreviewPlayerProps {
   autoSendDiscord?: boolean;
   onChangeDiscordWebhookUrl?: (url: string) => void;
   onCreditAlert?: (msg: string | null) => void;
+  animationStyle?: string;
 }
 
 export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
@@ -141,6 +148,7 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
   autoSendDiscord = false,
   onChangeDiscordWebhookUrl,
   onCreditAlert,
+  animationStyle = "disney_pixar_3d",
 }) => {
   const [isPlaying, setIsPlaying] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
@@ -187,6 +195,9 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
   const [isSendingDiscord, setIsSendingDiscord] = useState(false);
   const [showInlineDiscordConfig, setShowInlineDiscordConfig] = useState(false);
   const [discordNotice, setDiscordNotice] = useState<string | null>(null);
+  const [customUploadNotice, setCustomUploadNotice] = useState<string | null>(
+    null
+  );
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -195,6 +206,242 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
   const startTimeRef = useRef<number>(0);
   const isAssemblingWebmRef = useRef<boolean>(false);
   const creditDepletedAbortRef = useRef<boolean>(false);
+  const assemblyOverlayTextRef = useRef<HTMLSpanElement | null>(null);
+  const assemblyBottomTextRef = useRef<HTMLSpanElement | null>(null);
+  const assemblyBottomPctRef = useRef<HTMLSpanElement | null>(null);
+  const assemblyBottomBarRef = useRef<HTMLDivElement | null>(null);
+  const uploadSingleVideoInputRef = useRef<HTMLInputElement | null>(null);
+  const uploadBatchVideosInputRef = useRef<HTMLInputElement | null>(null);
+  const uploadSingleImageInputRef = useRef<HTMLInputElement | null>(null);
+  const uploadBatchImagesInputRef = useRef<HTMLInputElement | null>(null);
+  const uploadThumbnailImageInputRef = useRef<HTMLInputElement | null>(null);
+  const uploadCustomMusicInputRef = useRef<HTMLInputElement | null>(null);
+  const uploadTargetTakeIndexRef = useRef<number>(0);
+  const [savedCustomMusic, setSavedCustomMusic] = useState<
+    SavedCustomMusicTrack[]
+  >(() => getSavedCustomMusicTracks());
+
+  const convertFileToMediaUrl = async (file: File): Promise<string> => {
+    // Store files <= 18MB as persistent Data URLs so IndexedDB keeps them across reloads
+    if (file.size <= 18 * 1024 * 1024) {
+      try {
+        return await blobToDataUrl(file);
+      } catch {}
+    }
+    return URL.createObjectURL(file);
+  };
+
+  const triggerUploadVideoForTake = (takeIdx: number) => {
+    uploadTargetTakeIndexRef.current = takeIdx;
+    if (uploadSingleVideoInputRef.current) {
+      uploadSingleVideoInputRef.current.value = "";
+      uploadSingleVideoInputRef.current.click();
+    }
+  };
+
+  const triggerUploadImageForTake = (takeIdx: number) => {
+    uploadTargetTakeIndexRef.current = takeIdx;
+    if (uploadSingleImageInputRef.current) {
+      uploadSingleImageInputRef.current.value = "";
+      uploadSingleImageInputRef.current.click();
+    }
+  };
+
+  const triggerUploadBatchVideos = () => {
+    if (uploadBatchVideosInputRef.current) {
+      uploadBatchVideosInputRef.current.value = "";
+      uploadBatchVideosInputRef.current.click();
+    }
+  };
+
+  const triggerUploadBatchImages = () => {
+    if (uploadBatchImagesInputRef.current) {
+      uploadBatchImagesInputRef.current.value = "";
+      uploadBatchImagesInputRef.current.click();
+    }
+  };
+
+  const triggerUploadThumbnailImage = () => {
+    if (uploadThumbnailImageInputRef.current) {
+      uploadThumbnailImageInputRef.current.value = "";
+      uploadThumbnailImageInputRef.current.click();
+    }
+  };
+
+  const triggerUploadCustomMusic = () => {
+    if (uploadCustomMusicInputRef.current) {
+      uploadCustomMusicInputRef.current.value = "";
+      uploadCustomMusicInputRef.current.click();
+    }
+  };
+
+  const handleCustomMusicUploadChange = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      setStatusError(null);
+      const mediaUrl = await convertFileToMediaUrl(file);
+      if (file.size <= 8 * 1024 * 1024 && mediaUrl.startsWith("data:")) {
+        setSavedCustomMusic(saveCustomMusicTrackToLibrary(file.name, mediaUrl));
+      }
+      setPostConfig((prev) => ({
+        ...prev,
+        bgMusicMood: "custom_uploaded_mp3",
+        customBgMusicUrl: mediaUrl,
+        customBgMusicName: file.name,
+      }));
+      playLiveMusicThemeSample(
+        project.id,
+        project.tema,
+        "custom_uploaded_mp3",
+        postConfig.variationSeed || 1,
+        mediaUrl,
+        postConfig.bgMusicVolume ?? 1.0
+      );
+      setCustomUploadNotice(
+        `✓ Música Real "${file.name}" carregada como Trilha Sonora de Fundo (€ 0,00)! Clique em "Editar & Aplicar Acabamento (30 FPS · € 0,00)" para incluir a música com Auto-Ducking inteligente no vídeo final.`
+      );
+    } catch {
+      setStatusError("Não foi possível ler o ficheiro de áudio selecionado.");
+    }
+  };
+
+  const handleSingleTakeVideoUploadChange = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const targetIdx = uploadTargetTakeIndexRef.current;
+    try {
+      setStatusError(null);
+      const mediaUrl = await convertFileToMediaUrl(file);
+      onUpdateTakeVeoVideo(targetIdx, mediaUrl);
+      onSelectTake(targetIdx);
+      setCustomUploadNotice(
+        `✓ Vídeo "${file.name}" carregado no Take 0${
+          targetIdx + 1
+        } (€ 0,00)! Quando terminar de colocar os vídeos, clique em "Editar & Aplicar Acabamento (30 FPS · € 0,00)" para gerar o vídeo editado.`
+      );
+    } catch {
+      setStatusError("Não foi possível ler o ficheiro de vídeo selecionado.");
+    }
+  };
+
+  const handleBatchTakesVideoUploadChange = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const rawFiles = e.target.files;
+    if (!rawFiles || rawFiles.length === 0) return;
+    const sortedFiles = (Array.from(rawFiles) as File[]).sort((a, b) =>
+      a.name.localeCompare(b.name, undefined, {
+        numeric: true,
+        sensitivity: "base",
+      })
+    );
+    const maxCount = Math.min(sortedFiles.length, project.takes.length);
+    try {
+      setStatusError(null);
+      for (let i = 0; i < maxCount; i++) {
+        const mediaUrl = await convertFileToMediaUrl(sortedFiles[i]);
+        onUpdateTakeVeoVideo(i, mediaUrl);
+      }
+      onSelectTake(0);
+      setCustomUploadNotice(
+        `✓ ${maxCount} vídeo(s) carregado(s) com sucesso nos Takes 01 a 0${maxCount} (€ 0,00)! Clique em "Editar & Aplicar Acabamento (30 FPS · € 0,00)" para unir tudo a 30 FPS com legendas, logo, efeitos e música.`
+      );
+    } catch {
+      setStatusError("Erro ao carregar os vídeos em lote.");
+    }
+  };
+
+  const handleSingleTakeImageUploadChange = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const targetIdx = uploadTargetTakeIndexRef.current;
+    try {
+      setStatusError(null);
+      const mediaUrl = await convertFileToMediaUrl(file);
+      if (project.takes[targetIdx]?.veoVideoUrl) {
+        onUpdateTakeVeoVideo(targetIdx, "");
+      }
+      onUpdateTakeImage(targetIdx, mediaUrl);
+      onSelectTake(targetIdx);
+      setCustomUploadNotice(
+        `✓ Imagem Storyboard "${file.name}" carregada no Take 0${
+          targetIdx + 1
+        } (€ 0,00)! Clique em "Editar & Aplicar Acabamento (30 FPS · € 0,00)" para animar com câmara 3D, legendas, música e efeitos.`
+      );
+    } catch {
+      setStatusError("Não foi possível ler a imagem selecionada.");
+    }
+  };
+
+  const handleBatchTakesImageUploadChange = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const rawFiles = e.target.files;
+    if (!rawFiles || rawFiles.length === 0) return;
+    const sortedFiles = (Array.from(rawFiles) as File[]).sort((a, b) =>
+      a.name.localeCompare(b.name, undefined, {
+        numeric: true,
+        sensitivity: "base",
+      })
+    );
+    const maxCount = Math.min(sortedFiles.length, project.takes.length);
+    try {
+      setStatusError(null);
+      for (let i = 0; i < maxCount; i++) {
+        const mediaUrl = await convertFileToMediaUrl(sortedFiles[i]);
+        if (project.takes[i]?.veoVideoUrl) {
+          onUpdateTakeVeoVideo(i, "");
+        }
+        onUpdateTakeImage(i, mediaUrl);
+      }
+      onSelectTake(0);
+      setCustomUploadNotice(
+        `✓ ${maxCount} imagem(ns) de Storyboard carregada(s) nos Takes 01 a 0${maxCount} (€ 0,00)! Clique em "Editar & Aplicar Acabamento (30 FPS · € 0,00)" para animar todas as imagens com movimento de câmara 3D, legendas, logo, efeitos e música.`
+      );
+    } catch {
+      setStatusError("Erro ao carregar as imagens de Storyboard em lote.");
+    }
+  };
+
+  const handleThumbnailImageUploadChange = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      setStatusError(null);
+      const mediaUrl = await convertFileToMediaUrl(file);
+      onUpdateThumbnailUrl?.(mediaUrl);
+      setCustomUploadNotice(
+        `✓ Imagem de Capa (Thumbnail) "${file.name}" carregada com sucesso (€ 0,00)!`
+      );
+    } catch {
+      setStatusError("Não foi possível ler a imagem de capa selecionada.");
+    }
+  };
+
+  const updateRecordingDomProgress = (stepLabel: string, pct: number) => {
+    const clampedPct = Math.max(0, Math.min(100, Math.round(pct)));
+    if (assemblyOverlayTextRef.current) {
+      assemblyOverlayTextRef.current.textContent = `${stepLabel} (${clampedPct}%)`;
+    }
+    if (assemblyBottomTextRef.current) {
+      assemblyBottomTextRef.current.textContent = stepLabel;
+    }
+    if (assemblyBottomPctRef.current) {
+      assemblyBottomPctRef.current.textContent = `${clampedPct}%`;
+    }
+    if (assemblyBottomBarRef.current) {
+      assemblyBottomBarRef.current.style.width = `${clampedPct}%`;
+    }
+  };
 
   const checkResponseForCreditDepletion = (
     status: number,
@@ -324,7 +571,7 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
   const drawCanvasFrame = (
     progressRatio: number,
     overrideTake?: FlowTake,
-    overrideImg?: HTMLImageElement | null,
+    overrideImg?: HTMLImageElement | ImageBitmap | null,
     overrideVideoEl?: HTMLVideoElement | null,
     overridePostConfig?: PostProductionConfig,
     overrideTakeIndex?: number,
@@ -355,13 +602,24 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
     const width = canvas.width;
     const height = canvas.height;
 
+    const hasReadyVideo = Boolean(
+      overrideVideoEl && overrideVideoEl.readyState >= 2
+    );
+    const hasReadySceneImg = Boolean(
+      imgToDraw &&
+        (typeof ImageBitmap !== "undefined" && imgToDraw instanceof ImageBitmap
+          ? imgToDraw.width > 0
+          : (imgToDraw as HTMLImageElement).complete &&
+            (imgToDraw as HTMLImageElement).naturalWidth > 0)
+    );
+
     ctx.clearRect(0, 0, width, height);
 
-    if (overrideVideoEl && overrideVideoEl.readyState >= 2) {
+    if (hasReadyVideo && overrideVideoEl) {
       ctx.save();
       ctx.drawImage(overrideVideoEl, 0, 0, width, height);
       ctx.restore();
-    } else if (imgToDraw && imgToDraw.complete && imgToDraw.naturalWidth > 0) {
+    } else if (hasReadySceneImg && imgToDraw) {
       const { offsetX, offsetY, scaledW, scaledH } =
         computeDynamicCameraTransform(
           width,
@@ -422,11 +680,15 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
     );
 
     // 3B. Official Channel Logo Watermark ("TV Bug" — Mundo Encantado Official Emblem)
-    // Drawn on all takes except the final take when the top CTA card is active so they never overlap
-    const isFinalTakeWithCta =
+    // Only show the top CTA overlay bar on the final take if we are in procedural puppet mode (!hasReadySceneImg && !hasReadyVideo),
+    // because real 3D Pixar scene images on the final take already contain 3D floating LIKE & INSCREVER-SE buttons!
+    const shouldShowTopCtaOverlay =
       effectiveTakeIdx === project.takes.length - 1 &&
-      (activeCfg.animatedCtaCard ?? true);
-    if (!isFinalTakeWithCta) {
+      (activeCfg.animatedCtaCard ?? true) &&
+      !hasReadySceneImg &&
+      !hasReadyVideo;
+
+    if (!shouldShowTopCtaOverlay) {
       drawOfficialChannelLogoWatermark(
         ctx,
         width,
@@ -451,16 +713,18 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
       activeCfg.characterLowerThird ?? true
     );
 
-    // 3D. Final Take Animated 3D CTA Card (Official Channel Logo + LIKE 👍 + INSCREVER-SE 🔔)
-    drawFinalTakeAnimatedCtaCard(
-      ctx,
-      width,
-      height,
-      progressRatio,
-      effectiveTakeIdx === project.takes.length - 1,
-      activeLogoImg,
-      activeCfg.animatedCtaCard ?? true
-    );
+    // 3D. Final Take Animated 3D CTA Card (Drawn only when not already baked into the 3D Pixar scene)
+    if (shouldShowTopCtaOverlay) {
+      drawFinalTakeAnimatedCtaCard(
+        ctx,
+        width,
+        height,
+        progressRatio,
+        true,
+        activeLogoImg,
+        true
+      );
+    }
 
     // 4. High-Retention Subtitles (Pop/Bounce, Emotion Colors & Automatic Emojis when enabled)
     drawHighRetentionSubtitles(
@@ -620,6 +884,7 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
           promptEn: targetTake.prompt_veo_en,
           aspectRatio: project.proporcao,
           isThumbnail: false,
+          animationStyle,
         }),
       });
 
@@ -659,6 +924,10 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
         veoDurationMode
       );
 
+      const compressedRefImage = await compressImageDataUrlForApi(
+        targetTake.sceneImageUrl
+      );
+
       const response = await fetch("/api/youstory/render-veo-take", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -666,9 +935,7 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
           promptEn: targetTake.prompt_veo_en,
           aspectRatio: project.proporcao,
           durationSeconds,
-          referenceImageDataUrl: targetTake.sceneImageUrl?.startsWith("data:")
-            ? targetTake.sceneImageUrl
-            : undefined,
+          referenceImageDataUrl: compressedRefImage,
         }),
       });
 
@@ -806,6 +1073,7 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
               isThumbnail: true,
               coverTitlePtbr: project.thumbnail.titulo_capa_ptbr,
               tema: project.tema,
+              animationStyle,
             }),
           });
           const thumbJson = await parseApiJsonResponse(thumbResp);
@@ -884,15 +1152,24 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
     let audioCtx: AudioContext | null = null;
 
     try {
-      // Guarantee real 3D Pixar Thumbnail before starting MediaRecorder so Shorts always get the Mundo Encantado cover frame
+      // Check if all takes already have user-uploaded or generated visuals (so we can run in 100% €0.00 zero-API mode)
+      const allTakesHaveVisuals = project.takes.every((tk, idx) => {
+        const hasV = Boolean(takeVeoUrls?.[idx] ?? tk.veoVideoUrl);
+        const rawI = takeImageUrls?.[idx] ?? tk.sceneImageUrl;
+        const hasI = Boolean(rawI && !rawI.startsWith("data:image/svg+xml"));
+        return hasV || hasI;
+      });
+
+      // Guarantee real 3D Thumbnail before starting MediaRecorder (skip paid API call if all takes already have visuals in €0.00 finishing mode)
       let activeThumbUrl = overrideThumbUrl || project.thumbnailUrl;
       if (
         includeThumbIntroFrame &&
         !isRealRenderedThumbnail(activeThumbUrl) &&
+        !allTakesHaveVisuals &&
         project.thumbnail?.prompt_en
       ) {
         setBuildStepText(
-          "Gerando Capa 3D Pixar Oficial ('Mundo Encantado') antes de gravar..."
+          "Gerando Capa Oficial ('Mundo Encantado') antes de gravar..."
         );
         try {
           const thumbResp = await fetch("/api/youstory/render-image", {
@@ -904,6 +1181,7 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
               isThumbnail: true,
               coverTitlePtbr: project.thumbnail.titulo_capa_ptbr,
               tema: project.tema,
+              animationStyle,
             }),
           });
           const thumbJson = await parseApiJsonResponse(thumbResp);
@@ -931,7 +1209,7 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
 
         if (!vUrl && !iUrl && !creditDepletedAbortRef.current) {
           setBuildStepText(
-            `Gerando Cena 3D Pixar Real do Take 0${tIdx + 1}/${project.takes.length}...`
+            `Gerando Cena do Take 0${tIdx + 1}/${project.takes.length}...`
           );
           try {
             iUrl = await handleGenerateTakeImage(tIdx, take);
@@ -941,7 +1219,7 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
         const needsTtsVoice =
           !aUrl &&
           !creditDepletedAbortRef.current &&
-          (!vUrl || take.tipo_audio === "voice_over" || !preferVeoNativeAudio);
+          (!vUrl || !preferVeoNativeAudio);
         if (needsTtsVoice) {
           setBuildStepText(
             `Gerando Narração PT-BR do Take 0${tIdx + 1}/${project.takes.length}...`
@@ -956,7 +1234,7 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
         resolvedTakeAudios.push(aUrl);
       }
 
-      const canvasStream = canvas.captureStream(30);
+      const canvasStream = canvas.captureStream(0);
       const videoTrack = canvasStream.getVideoTracks()[0] as any;
       audioCtx = new (window.AudioContext ||
         (window as any).webkitAudioContext)();
@@ -974,12 +1252,30 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
       );
       const preloadedLogoImg = await preloadOfficialChannelLogo();
       const preloadedThumbImg =
-        includeThumbIntroFrame && activeThumbUrl
+        includeThumbIntroFrame && isRealRenderedThumbnail(activeThumbUrl)
           ? await loadImageElementSafe(activeThumbUrl)
           : null;
 
-      const preloadedTakeImages: (HTMLImageElement | null)[] = [];
-      const predecodedTakeAudioBuffers: (AudioBuffer | null)[] = [];
+      interface TakeTimelineSegment {
+        tIdx: number;
+        take: FlowTake;
+        startSec: number;
+        durationSec: number;
+        endSec: number;
+        loadedImg: ImageBitmap | HTMLImageElement | null;
+        decodedBuf: AudioBuffer | null;
+        movingVideoEl: HTMLVideoElement | null;
+        mediaSourceNode: MediaElementAudioSourceNode | null;
+        useNativeVeoAudio: boolean;
+        isPredecodedVideoAudio: boolean;
+        startedVideoPlayback: boolean;
+        stoppedVideoPlayback: boolean;
+      }
+
+      const allocatedBitmaps: ImageBitmap[] = [];
+      const takeTimeline: TakeTimelineSegment[] = [];
+      const introDurationSec = preloadedThumbImg ? 0.45 : 0;
+      let timelineCursorSec = introDurationSec;
 
       for (let tIdx = 0; tIdx < project.takes.length; tIdx++) {
         const take = project.takes[tIdx];
@@ -988,7 +1284,19 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
         const audUrl = resolvedTakeAudios[tIdx] ?? undefined;
 
         const loadedImg = await loadImageElementSafe(imgUrl);
-        preloadedTakeImages.push(loadedImg);
+        let readySceneSource: ImageBitmap | HTMLImageElement | null = loadedImg;
+        if (loadedImg && loadedImg.complete && loadedImg.naturalWidth > 0) {
+          try {
+            if (typeof loadedImg.decode === "function") {
+              await loadedImg.decode().catch(() => {});
+            }
+            if (typeof window.createImageBitmap === "function") {
+              const bmp = await window.createImageBitmap(loadedImg);
+              allocatedBitmaps.push(bmp);
+              readySceneSource = bmp;
+            }
+          } catch {}
+        }
 
         const useNativeVeoAudio = shouldUseNativeVeoAudio(
           take,
@@ -998,15 +1306,133 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
         );
 
         let decodedBuf: AudioBuffer | null = null;
+        let predecodedNativeVideoAudio = false;
         if (audUrl && !useNativeVeoAudio && audioCtx) {
           try {
             const resp = await fetch(audUrl);
             const arrBuf = await resp.arrayBuffer();
             decodedBuf = await audioCtx.decodeAudioData(arrBuf.slice(0));
           } catch {}
+        } else if (veoUrl && useNativeVeoAudio && audioCtx) {
+          // Pre-decode local/Veo video audio track into OfflineAudioContext so it plays with 0ms seek latency
+          try {
+            const resp = await fetch(veoUrl);
+            const arrBuf = await resp.arrayBuffer();
+            decodedBuf = await audioCtx.decodeAudioData(arrBuf.slice(0));
+            if (decodedBuf) {
+              predecodedNativeVideoAudio = true;
+            }
+          } catch {}
         }
-        predecodedTakeAudioBuffers.push(decodedBuf);
+
+        // Preload any Veo/Uploaded MP4 <video> element and pre-warm Frame 0 BEFORE MediaRecorder starts so there is zero pause between takes
+        let movingVideoEl: HTMLVideoElement | null = null;
+        let mediaSourceNode: MediaElementAudioSourceNode | null = null;
+        if (veoUrl) {
+          const needLiveElementAudio =
+            useNativeVeoAudio && !predecodedNativeVideoAudio;
+          movingVideoEl = await new Promise<HTMLVideoElement | null>((res) => {
+            const vid = document.createElement("video");
+            vid.crossOrigin = "anonymous";
+            vid.muted = !needLiveElementAudio;
+            vid.volume = needLiveElementAudio ? 1 : 0;
+            vid.loop = false;
+            vid.playsInline = true;
+            vid.preload = "auto";
+            vid.style.cssText =
+              "position:fixed;left:-9999px;top:0;width:160px;height:90px;opacity:0.01;pointer-events:none;z-index:-1;";
+            document.body.appendChild(vid);
+            vid.src = veoUrl;
+            let resolved = false;
+            const finishLoad = (resultVid: HTMLVideoElement | null) => {
+              if (resolved) return;
+              resolved = true;
+              clearTimeout(timeout);
+              res(resultVid);
+            };
+            const timeout = setTimeout(() => {
+              try {
+                vid.remove();
+              } catch {}
+              finishLoad(null);
+            }, 6000);
+            vid.onloadeddata = () => {
+              // Pre-seek to frame 0 (0.001s) now so the hardware decoder already has the first frame in GPU memory before recording starts
+              try {
+                const seekTimer = setTimeout(() => finishLoad(vid), 180);
+                vid.onseeked = () => {
+                  clearTimeout(seekTimer);
+                  vid.onseeked = null;
+                  finishLoad(vid);
+                };
+                vid.currentTime = 0.001;
+              } catch {
+                finishLoad(vid);
+              }
+            };
+            vid.onerror = () => {
+              try {
+                vid.remove();
+              } catch {}
+              finishLoad(null);
+            };
+          });
+
+          if (
+            movingVideoEl &&
+            useNativeVeoAudio &&
+            !predecodedNativeVideoAudio &&
+            audioCtx
+          ) {
+            try {
+              movingVideoEl.muted = false;
+              movingVideoEl.volume = 1;
+              mediaSourceNode =
+                audioCtx.createMediaElementSource(movingVideoEl);
+              mediaSourceNode.connect(destNode);
+            } catch {}
+          }
+        }
+
+        let durationSec =
+          movingVideoEl &&
+          Number.isFinite(movingVideoEl.duration) &&
+          movingVideoEl.duration > 1
+            ? Math.ceil(movingVideoEl.duration * 100) / 100
+            : 6.5;
+
+        if (decodedBuf && !useNativeVeoAudio) {
+          const voiceDelaySec = tIdx > 0 ? 0.22 : 0.04;
+          const totalAudioSec = decodedBuf.duration + voiceDelaySec;
+          durationSec = Math.max(
+            durationSec,
+            Math.ceil((totalAudioSec + 0.35) * 100) / 100
+          );
+        }
+
+        const startSec = timelineCursorSec;
+        const endSec = startSec + durationSec;
+        timelineCursorSec = endSec;
+
+        takeTimeline.push({
+          tIdx,
+          take,
+          startSec,
+          durationSec,
+          endSec,
+          loadedImg: readySceneSource,
+          decodedBuf,
+          movingVideoEl,
+          mediaSourceNode,
+          // If we already pre-decoded the video's native audio into decodedBuf, OfflineAudioContext will render it directly!
+          useNativeVeoAudio: useNativeVeoAudio && !predecodedNativeVideoAudio,
+          isPredecodedVideoAudio: predecodedNativeVideoAudio,
+          startedVideoPlayback: false,
+          stoppedVideoPlayback: false,
+        });
       }
+
+      const totalMovieSec = Math.max(1, timelineCursorSec);
 
       const activeMusicTheme = resolveMusicThemeForProject(
         project.id,
@@ -1014,7 +1440,121 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
         activeCfg.bgMusicMood,
         activeCfg.variationSeed || 1
       );
-      let musicStepCount = 0;
+      const autoDuckEnabled = activeCfg.autoMusicDucking ?? true;
+
+      // PRE-RENDER ENTIRE AUDIO SOUNDTRACK (Voices + Real Acoustic/MP3 Music + Page-Turn SFX) IN OFFLINEAUDIOCONTEXT
+      // This runs in ~40ms in native C++ BEFORE MediaRecorder starts, reducing main-thread audio CPU load during video recording to 0%!
+      let masterMixedBuffer: AudioBuffer | null = null;
+      try {
+        const OfflineCtxClass =
+          window.OfflineAudioContext ||
+          (window as unknown as { webkitOfflineAudioContext: typeof OfflineAudioContext })
+            .webkitOfflineAudioContext;
+        if (OfflineCtxClass) {
+          const sampleRate = 44100;
+          const totalFrames = Math.ceil((totalMovieSec + 0.4) * sampleRate);
+          const offlineCtx = new OfflineCtxClass(2, totalFrames, sampleRate);
+
+          for (const seg of takeTimeline) {
+            // 1. Schedule Take Voiceover or Pre-Decoded Video Native Audio (0ms offset for video lip-sync)
+            if (seg.decodedBuf && !seg.useNativeVeoAudio) {
+              const voiceDelaySec = seg.isPredecodedVideoAudio
+                ? 0
+                : seg.tIdx > 0
+                ? 0.22
+                : 0.04;
+              const startAt = seg.startSec + voiceDelaySec;
+              const vSrc = offlineCtx.createBufferSource();
+              const vGain = offlineCtx.createGain();
+              vSrc.buffer = seg.decodedBuf;
+              vGain.gain.setValueAtTime(0.001, Math.max(0, startAt - 0.01));
+              vGain.gain.setValueAtTime(0.01, startAt);
+              vGain.gain.linearRampToValueAtTime(1.0, startAt + 0.06);
+              vGain.gain.setValueAtTime(
+                1.0,
+                Math.max(
+                  startAt + 0.07,
+                  startAt + seg.decodedBuf.duration - 0.08
+                )
+              );
+              vGain.gain.linearRampToValueAtTime(
+                0.001,
+                startAt + seg.decodedBuf.duration
+              );
+              vSrc.connect(vGain);
+              vGain.connect(offlineCtx.destination);
+              vSrc.start(startAt);
+            }
+
+            // 2. Schedule Take Transition & Contextual SFX (Page Turn, Harp, Bells, etc.)
+            if (soundEffectsEnabled) {
+              triggerContextualTakeSFX(
+                offlineCtx,
+                offlineCtx.destination,
+                seg.take,
+                seg.tIdx,
+                project.takes.length,
+                activeCfg.variationSeed || 1,
+                activeCfg.transitionStyle || "page_turn",
+                seg.startSec
+              );
+            }
+          }
+
+          // 3. Schedule Real Soundtrack (Uploaded MP3/WAV, Real Instrumental MP3, or Concert Hall Acoustic Orchestra) with Auto-Ducking
+          if (activeCfg.bgMusicMood !== "none") {
+            const realSoundtrackBuffer = await resolveRealSoundtrackAudioBuffer(
+              offlineCtx,
+              activeCfg.bgMusicMood,
+              activeMusicTheme,
+              activeCfg.customBgMusicUrl
+            );
+            if (realSoundtrackBuffer) {
+              scheduleRealSoundtrackInOfflineContext(
+                offlineCtx,
+                realSoundtrackBuffer,
+                takeTimeline,
+                totalMovieSec,
+                autoDuckEnabled,
+                activeCfg.bgMusicVolume ?? 1.0
+              );
+            }
+          }
+
+          masterMixedBuffer = await offlineCtx.startRendering();
+        }
+      } catch {}
+
+      // Ensure the <canvas> is inside the visible viewport before starting MediaRecorder
+      // so Google Chrome never throttles offscreen canvas GPU compositing
+      try {
+        canvas.scrollIntoView({
+          behavior: "instant" as ScrollBehavior,
+          block: "center",
+        });
+      } catch {}
+      await new Promise((r) => setTimeout(r, 80));
+
+      // Draw initial frame before starting recorder so frame 0 is ready on GPU
+      if (preloadedThumbImg) {
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(preloadedThumbImg, 0, 0, canvas.width, canvas.height);
+        }
+      } else if (takeTimeline.length > 0) {
+        const firstSeg = takeTimeline[0];
+        drawCanvasFrame(
+          0,
+          firstSeg.take,
+          firstSeg.loadedImg,
+          firstSeg.movingVideoEl,
+          activeCfg,
+          0,
+          0,
+          preloadedLogoImg
+        );
+      }
 
       const combinedStream = new MediaStream([
         ...canvasStream.getVideoTracks(),
@@ -1043,254 +1583,252 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
 
       const donePromise = new Promise<Blob>((resolve) => {
         recorder.onstop = () => {
+          for (const bmp of allocatedBitmaps) {
+            try {
+              bmp.close();
+            } catch {}
+          }
           resolve(new Blob(chunks, { type: "video/webm" }));
         };
       });
 
-      recorder.start(250);
-      let lastReportedPct = 0;
-
-      // Optional 0.45s 3D Thumbnail Intro Frame (Forces YouTube Shorts & YouTube Studio to display the 3D Thumbnail with "MUNDO ENCANTADO" logo)
-      if (preloadedThumbImg) {
-        const ctx = canvas.getContext("2d");
-        if (ctx) {
-          const introDurationMs = 450;
-          const introStart = performance.now();
-          while (performance.now() - introStart < introDurationMs) {
-            ctx.clearRect(0, 0, canvas.width, canvas.height);
-            ctx.drawImage(
-              preloadedThumbImg,
-              0,
-              0,
-              canvas.width,
-              canvas.height
-            );
-            if (typeof videoTrack?.requestFrame === "function") {
-              try {
-                videoTrack.requestFrame();
-              } catch {}
-            }
-            await new Promise((r) => setTimeout(r, 33));
-          }
-        }
+      // Start the single pre-rendered master soundtrack and MediaRecorder simultaneously
+      let masterAudioSource: AudioBufferSourceNode | null = null;
+      let keepAliveGain: GainNode | null = null;
+      let clockProcessor: ScriptProcessorNode | null = null;
+      if (masterMixedBuffer && audioCtx) {
+        masterAudioSource = audioCtx.createBufferSource();
+        masterAudioSource.buffer = masterMixedBuffer;
+        masterAudioSource.connect(destNode);
+        // Connect an imperceptible (-80dB) audio path to audioCtx.destination so Chromium's PageScheduler
+        // treats the tab as actively playing audio and NEVER applies 1000ms (1 FPS) background tab throttling!
+        try {
+          keepAliveGain = audioCtx.createGain();
+          keepAliveGain.gain.value = 0.0001;
+          masterAudioSource.connect(keepAliveGain);
+          keepAliveGain.connect(audioCtx.destination);
+        } catch {}
       }
 
-      for (let tIdx = 0; tIdx < project.takes.length; tIdx++) {
-        const take = project.takes[tIdx];
-        const veoUrl = resolvedTakeVeos[tIdx];
-        const audUrl = resolvedTakeAudios[tIdx] ?? undefined;
-        const loadedImg = preloadedTakeImages[tIdx];
-        const predecodedAudioBuffer = predecodedTakeAudioBuffers[tIdx];
+      recorder.start();
+      try {
+        if (videoTrack && typeof videoTrack.requestFrame === "function") {
+          videoTrack.requestFrame();
+        }
+      } catch {}
+      const movieStartAudioSec = audioCtx ? audioCtx.currentTime : 0;
+      const movieStartPerf = performance.now();
+      if (masterAudioSource && audioCtx) {
+        try {
+          masterAudioSource.start(movieStartAudioSec);
+        } catch {}
+      }
 
-        const useNativeVeoAudio = shouldUseNativeVeoAudio(
-          take,
-          veoUrl,
-          audUrl,
-          preferVeoNativeAudio
-        );
+      // Un-throttlable 30 FPS (33.33ms) Loop driven by a dedicated Web Worker thread + AudioContext hardware clock!
+      // A Web Worker never suffers Chrome's 1000ms (1 FPS) background tab throttling when switching tabs/windows,
+      // and fixed 33.33ms (30 FPS) pacing with captureStream(0) + requestFrame() prevents 60 FPS H264 encoder stalls.
+      await new Promise<void>((resolveLoop) => {
+        let finished = false;
+        let frameCounter = 0;
+        let lastFramePerf = 0;
+        let worker: Worker | null = null;
+        let workerBlobUrl: string | null = null;
+        let fallbackIntervalId: ReturnType<typeof setInterval> | null = null;
 
-        setBuildStepText(
-          `Montando Take 0${tIdx + 1}/${project.takes.length} no Vídeo Final...`
-        );
+        const cleanupClock = () => {
+          if (worker) {
+            try {
+              worker.postMessage("stop");
+              worker.terminate();
+            } catch {}
+            worker = null;
+          }
+          if (workerBlobUrl) {
+            try {
+              URL.revokeObjectURL(workerBlobUrl);
+            } catch {}
+            workerBlobUrl = null;
+          }
+          if (fallbackIntervalId) {
+            clearInterval(fallbackIntervalId);
+            fallbackIntervalId = null;
+          }
+          if (clockProcessor) {
+            try {
+              clockProcessor.onaudioprocess = null;
+              clockProcessor.disconnect();
+            } catch {}
+            clockProcessor = null;
+          }
+        };
 
-        let movingVideoEl: HTMLVideoElement | null = null;
-        if (veoUrl) {
-          movingVideoEl = await new Promise<HTMLVideoElement | null>((res) => {
-            const vid = document.createElement("video");
-            vid.crossOrigin = "anonymous";
-            vid.muted = !useNativeVeoAudio;
-            vid.volume = useNativeVeoAudio ? 1 : 0;
-            // CRITICAL FIX: Never loop Veo video during take assembly so it never restarts at 0.0s and repeats speech!
-            vid.loop = false;
-            vid.playsInline = true;
-            vid.preload = "auto";
-            vid.style.cssText =
-              "position:fixed;left:-9999px;top:0;width:160px;height:90px;opacity:0.01;pointer-events:none;z-index:-1;";
-            document.body.appendChild(vid);
-            vid.src = veoUrl;
-            const timeout = setTimeout(() => {
+        const renderTick = (forceTick = false) => {
+          if (finished) return;
+
+          const nowPerf = performance.now();
+          // Strict 30 FPS pacing (~33.3ms per frame) so we never overload the H.264 encoder with 60 FPS frames
+          if (!forceTick && lastFramePerf > 0 && nowPerf - lastFramePerf < 29.5) {
+            return;
+          }
+          lastFramePerf = nowPerf;
+
+          const elapsedSec =
+            audioCtx && audioCtx.state === "running"
+              ? audioCtx.currentTime - movieStartAudioSec
+              : (nowPerf - movieStartPerf) / 1000;
+
+          if (elapsedSec >= totalMovieSec) {
+            finished = true;
+            cleanupClock();
+            resolveLoop();
+            return;
+          }
+
+          if (elapsedSec < introDurationSec && preloadedThumbImg) {
+            const ctx = canvas.getContext("2d");
+            if (ctx) {
+              ctx.clearRect(0, 0, canvas.width, canvas.height);
+              ctx.drawImage(
+                preloadedThumbImg,
+                0,
+                0,
+                canvas.width,
+                canvas.height
+              );
+            }
+          } else if (takeTimeline.length > 0) {
+            let activeSeg = takeTimeline[takeTimeline.length - 1];
+            for (let i = 0; i < takeTimeline.length; i++) {
+              const candidate = takeTimeline[i];
+              if (elapsedSec >= candidate.startSec && elapsedSec < candidate.endSec) {
+                activeSeg = candidate;
+                break;
+              }
+            }
+
+            // Stop previous take's Veo video if we moved to a new take
+            if (activeSeg.tIdx > 0) {
+              const prevSeg = takeTimeline[activeSeg.tIdx - 1];
+              if (
+                prevSeg &&
+                prevSeg.movingVideoEl &&
+                prevSeg.startedVideoPlayback &&
+                !prevSeg.stoppedVideoPlayback
+              ) {
+                prevSeg.stoppedVideoPlayback = true;
+                try {
+                  prevSeg.movingVideoEl.pause();
+                } catch {}
+              }
+            }
+
+            // Start current take's Veo/Uploaded video if present (Frame 0 is already pre-warmed at 0.001s!)
+            if (activeSeg.movingVideoEl && !activeSeg.startedVideoPlayback) {
+              activeSeg.startedVideoPlayback = true;
               try {
-                vid.remove();
+                if (activeSeg.movingVideoEl.currentTime > 0.15) {
+                  activeSeg.movingVideoEl.currentTime = 0;
+                }
+                activeSeg.movingVideoEl.play().catch(() => {});
               } catch {}
-              res(null);
-            }, 6000);
-            vid.onloadeddata = () => {
-              clearTimeout(timeout);
-              res(vid);
+            }
+
+            const localElapsedSec = Math.max(0, elapsedSec - activeSeg.startSec);
+            const ratio = Math.min(
+              localElapsedSec / Math.max(activeSeg.durationSec, 0.5),
+              1
+            );
+            const overallRatio =
+              (activeSeg.tIdx + ratio) / Math.max(project.takes.length, 1);
+
+            drawCanvasFrame(
+              ratio,
+              activeSeg.take,
+              activeSeg.loadedImg,
+              activeSeg.movingVideoEl,
+              activeCfg,
+              activeSeg.tIdx,
+              overallRatio,
+              preloadedLogoImg
+            );
+
+            if (frameCounter % 15 === 0) {
+              updateRecordingDomProgress(
+                `Gravando Take 0${activeSeg.tIdx + 1}/${project.takes.length} a 30 FPS...`,
+                Math.min(99, Math.round(overallRatio * 100))
+              );
+            }
+          }
+
+          try {
+            if (videoTrack && typeof videoTrack.requestFrame === "function") {
+              videoTrack.requestFrame();
+            }
+          } catch {}
+
+          frameCounter++;
+        };
+
+        // 1. Dedicated Web Worker Clock (immune to Chrome's 1000ms background tab timer throttling)
+        try {
+          const workerCode = `
+            let timer = setInterval(() => postMessage("tick"), 33);
+            onmessage = (e) => {
+              if (e.data === "stop" && timer) {
+                clearInterval(timer);
+                timer = null;
+              }
             };
-            vid.onerror = () => {
-              clearTimeout(timeout);
-              try {
-                vid.remove();
-              } catch {}
-              res(null);
-            };
+          `;
+          const blob = new Blob([workerCode], {
+            type: "application/javascript",
           });
+          workerBlobUrl = URL.createObjectURL(blob);
+          worker = new Worker(workerBlobUrl);
+          worker.onmessage = () => renderTick(true);
+        } catch {
+          fallbackIntervalId = setInterval(() => renderTick(true), 33);
         }
 
-        // Play Context-Aware Magical Sound Effects + Synchronized Take Transition SFX (Page Turn, Glitch, Starlight Whoosh, etc.)
-        if (audioCtx && soundEffectsEnabled) {
-          triggerContextualTakeSFX(
-            audioCtx,
-            destNode,
-            take,
-            tIdx,
-            project.takes.length,
-            activeCfg.variationSeed || 1,
-            activeCfg.transitionStyle || "page_turn"
-          );
-        }
-
-        // Route native Veo MP4 audio into the WebM recorder when using Veo's lip-sync voice
-        let mediaSourceNode: MediaElementAudioSourceNode | null = null;
-        if (movingVideoEl && useNativeVeoAudio && audioCtx) {
+        // 2. Hardware Audio Thread Backup Clock via ScriptProcessorNode
+        if (audioCtx) {
           try {
-            movingVideoEl.muted = false;
-            movingVideoEl.volume = 1;
-            mediaSourceNode =
-              audioCtx.createMediaElementSource(movingVideoEl);
-            mediaSourceNode.connect(destNode);
+            clockProcessor = audioCtx.createScriptProcessor(1024, 1, 1);
+            clockProcessor.onaudioprocess = () => renderTick(false);
+            if (keepAliveGain) {
+              keepAliveGain.connect(clockProcessor);
+            }
+            clockProcessor.connect(audioCtx.destination);
           } catch {}
         }
 
-        let takeDurationMs =
-          movingVideoEl &&
-          Number.isFinite(movingVideoEl.duration) &&
-          movingVideoEl.duration > 1
-            ? Math.ceil(movingVideoEl.duration * 1000)
-            : 6500;
+        renderTick(true);
+      });
 
-        let activeVoiceSource: AudioBufferSourceNode | null = null;
-        let activeVoiceGain: GainNode | null = null;
-
-        if (predecodedAudioBuffer && !useNativeVeoAudio && audioCtx) {
+      // Clean up master audio and any Veo video elements
+      if (keepAliveGain) {
+        try {
+          keepAliveGain.disconnect();
+        } catch {}
+      }
+      if (masterAudioSource) {
+        try {
+          masterAudioSource.stop();
+          masterAudioSource.disconnect();
+        } catch {}
+      }
+      for (const seg of takeTimeline) {
+        if (seg.mediaSourceNode) {
           try {
-            const voiceDelaySec = tIdx > 0 ? 0.22 : 0.04;
-            const totalAudioSec =
-              predecodedAudioBuffer.duration + voiceDelaySec;
-            const source = audioCtx.createBufferSource();
-            const voiceGain = audioCtx.createGain();
-            source.buffer = predecodedAudioBuffer;
-            const startAt = audioCtx.currentTime + voiceDelaySec;
-            voiceGain.gain.setValueAtTime(0.001, audioCtx.currentTime);
-            voiceGain.gain.setValueAtTime(0.01, startAt);
-            voiceGain.gain.linearRampToValueAtTime(1.0, startAt + 0.06);
-            voiceGain.gain.setValueAtTime(
-              1.0,
-              Math.max(startAt + 0.07, startAt + predecodedAudioBuffer.duration - 0.08)
-            );
-            voiceGain.gain.linearRampToValueAtTime(
-              0.001,
-              startAt + predecodedAudioBuffer.duration
-            );
-            source.connect(voiceGain);
-            voiceGain.connect(destNode);
-            source.start(startAt);
-            activeVoiceSource = source;
-            activeVoiceGain = voiceGain;
-            // Ensure full voiceover completes cleanly with a 350ms breathing pause before the next take transition
-            takeDurationMs = Math.max(
-              takeDurationMs,
-              Math.ceil((totalAudioSec + 0.35) * 1000)
-            );
+            seg.mediaSourceNode.disconnect();
           } catch {}
         }
-
-        if (movingVideoEl) {
+        if (seg.movingVideoEl) {
           try {
-            movingVideoEl.currentTime = 0;
-            await movingVideoEl.play();
-          } catch {}
-        }
-
-        // Compensating 30 FPS Frame Clock (subtracts draw time from wait interval so 30.0 FPS is locked with zero stutter)
-        const FRAME_INTERVAL_MS = 1000 / 30;
-        const takeStartPerf = performance.now();
-        const stepIntervalMs = (activeMusicTheme?.frameStep || 12) * 33;
-        let nextMusicAtMs = 0;
-        let frameIndex = 0;
-        const autoDuckEnabled = activeCfg.autoMusicDucking ?? true;
-
-        while (true) {
-          const elapsedMs = performance.now() - takeStartPerf;
-          const ratio = Math.min(elapsedMs / Math.max(takeDurationMs, 1000), 1);
-
-          if (audioCtx && activeMusicTheme && elapsedMs >= nextMusicAtMs) {
-            // Studio Auto-Ducking: Full music presence during take transition & breathing tail, 38% softer while voice speaks
-            const isDuringTransitionOrTail =
-              elapsedMs < 240 || elapsedMs > takeDurationMs - 360;
-            const duckMultiplier = autoDuckEnabled
-              ? isDuringTransitionOrTail
-                ? 1.12
-                : 0.62
-              : 1.0;
-
-            triggerPolyphonicMusicStep(
-              audioCtx,
-              destNode,
-              activeMusicTheme,
-              musicStepCount++,
-              duckMultiplier
-            );
-            nextMusicAtMs += stepIntervalMs;
-          }
-
-          const overallRatio =
-            (tIdx + ratio) / Math.max(project.takes.length, 1);
-          const nextPct = Math.min(99, Math.round(overallRatio * 100));
-          if (nextPct - lastReportedPct >= 3 || nextPct === 99) {
-            lastReportedPct = nextPct;
-            setAssemblyProgressPct(nextPct);
-          }
-
-          drawCanvasFrame(
-            ratio,
-            take,
-            loadedImg,
-            movingVideoEl,
-            activeCfg,
-            tIdx,
-            overallRatio,
-            preloadedLogoImg
-          );
-
-          if (elapsedMs >= takeDurationMs) {
-            break;
-          }
-          frameIndex++;
-          const targetNextPerf = takeStartPerf + frameIndex * FRAME_INTERVAL_MS;
-          const waitMs = Math.max(
-            4,
-            Math.round(targetNextPerf - performance.now())
-          );
-          await new Promise((r) => setTimeout(r, waitMs));
-        }
-
-        // Cleanly stop and disconnect take audio/video sources so zero bleed or repetition occurs on next take
-        if (activeVoiceSource) {
-          try {
-            activeVoiceSource.stop();
-          } catch {}
-          try {
-            activeVoiceSource.disconnect();
-          } catch {}
-        }
-        if (activeVoiceGain) {
-          try {
-            activeVoiceGain.disconnect();
-          } catch {}
-        }
-        if (mediaSourceNode) {
-          try {
-            mediaSourceNode.disconnect();
-          } catch {}
-        }
-        if (movingVideoEl) {
-          try {
-            movingVideoEl.pause();
-            movingVideoEl.removeAttribute("src");
-            movingVideoEl.load();
-            movingVideoEl.remove();
+            seg.movingVideoEl.pause();
+            seg.movingVideoEl.removeAttribute("src");
+            seg.movingVideoEl.load();
+            seg.movingVideoEl.remove();
           } catch {}
         }
       }
@@ -1672,6 +2210,21 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
                   )}
                 </>
               )}
+
+              <button
+                type="button"
+                onClick={handleApplyAgent7Finishing}
+                disabled={isAssemblingWebm || buildingFullMedia}
+                title="Regrava o vídeo a 30 FPS usando os takes e vozes já prontos (Sem gastar créditos)"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-emerald-300 bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/60 rounded-xl transition-all duration-150 active:scale-[0.98] cursor-pointer disabled:opacity-50"
+              >
+                <RotateCcw className="w-3.5 h-3.5 text-emerald-300" />
+                <span>
+                  {isAssemblingWebm
+                    ? "Regravando a 30 FPS..."
+                    : "Regravar Fluido (30 FPS · € 0,00)"}
+                </span>
+              </button>
 
               <a
                 href={project.compiledVideoUrl}
@@ -2123,8 +2676,7 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
 
               {isAssemblingWebm && (
                 <div className="absolute bottom-3 left-3 right-3 px-3 py-2 bg-slate-950/90 border border-amber-400/50 rounded-xl flex items-center justify-center gap-2 text-xs font-semibold text-amber-300 shadow-lg">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                  <span>
+                  <span ref={assemblyOverlayTextRef}>
                     {buildStepText ||
                       "Unindo os takes e aplicando acabamento do Agente 7..."}
                   </span>
@@ -2171,11 +2723,74 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
                         )}
                         <span>Gerar Vídeo MP4 em Movimento (8s)</span>
                       </button>
+
+                      <button
+                        type="button"
+                        onClick={() => triggerUploadVideoForTake(activeTakeIndex)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-sky-200 bg-sky-950/90 hover:bg-sky-900 border border-sky-400/60 rounded-xl transition-all duration-150 active:scale-[0.98] cursor-pointer"
+                      >
+                        <Upload className="w-3.5 h-3.5 text-sky-400" />
+                        <span>📤 Upload Meu Vídeo (MP4/WebM · € 0,00)</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => triggerUploadImageForTake(activeTakeIndex)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-amber-200 bg-amber-950/80 hover:bg-amber-900/80 border border-amber-400/60 rounded-xl transition-all duration-150 active:scale-[0.98] cursor-pointer"
+                      >
+                        <ImageIcon className="w-3.5 h-3.5 text-amber-400" />
+                        <span>🖼️ Upload Minha Imagem (Storyboard · € 0,00)</span>
+                      </button>
                     </div>
                   </div>
                 )}
             </div>
             <audio ref={audioRef} className="hidden" />
+            {/* Hidden file inputs for custom video/image uploads on the assembly line (€ 0,00) */}
+            <input
+              ref={uploadSingleVideoInputRef}
+              type="file"
+              accept="video/mp4,video/webm,video/quicktime,video/*"
+              onChange={handleSingleTakeVideoUploadChange}
+              className="hidden"
+            />
+            <input
+              ref={uploadBatchVideosInputRef}
+              type="file"
+              accept="video/mp4,video/webm,video/quicktime,video/*"
+              multiple
+              onChange={handleBatchTakesVideoUploadChange}
+              className="hidden"
+            />
+            <input
+              ref={uploadSingleImageInputRef}
+              type="file"
+              accept="image/*"
+              onChange={handleSingleTakeImageUploadChange}
+              className="hidden"
+            />
+            <input
+              ref={uploadBatchImagesInputRef}
+              type="file"
+              accept="image/*"
+              multiple
+              onChange={handleBatchTakesImageUploadChange}
+              className="hidden"
+            />
+            <input
+              ref={uploadThumbnailImageInputRef}
+              type="file"
+              accept="image/*"
+              onChange={handleThumbnailImageUploadChange}
+              className="hidden"
+            />
+            <input
+              ref={uploadCustomMusicInputRef}
+              type="file"
+              accept="audio/mpeg,audio/mp3,audio/wav,audio/ogg,audio/mp4,audio/x-m4a,audio/*"
+              onChange={handleCustomMusicUploadChange}
+              className="hidden"
+            />
           </div>
 
           {/* Active Take Inspector */}
@@ -2310,12 +2925,39 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
                   )}
                   <span>
                     {currentTake.veoVideoUrl
-                      ? "MP4 Veo OK"
+                      ? "MP4 Ativo"
                       : `Gerar MP4 (${resolveOptimalVeoDurationSeconds(
                           currentTake.fala_ptbr,
                           veoDurationMode
                         )}s)`}
                   </span>
+                </button>
+              </div>
+
+              {/* Zero-Credit Manual Video & Image Upload Controls for Current Take */}
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => triggerUploadVideoForTake(activeTakeIndex)}
+                  className="flex items-center justify-center gap-1.5 px-2.5 py-2 text-[11px] font-bold text-sky-200 bg-sky-950/70 hover:bg-sky-900/80 border border-sky-400/50 rounded-xl transition-all duration-150 active:scale-[0.98] cursor-pointer"
+                  title="Carregar um vídeo MP4/WebM do seu computador para este Take sem gastar créditos"
+                >
+                  <Upload className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                  <span>
+                    {currentTake.veoVideoUrl
+                      ? `Trocar Vídeo Take 0${currentTake.numero_take} (€0,00)`
+                      : `📤 Upload Vídeo Take 0${currentTake.numero_take} (€0,00)`}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => triggerUploadImageForTake(activeTakeIndex)}
+                  className="flex items-center justify-center gap-1.5 px-2.5 py-2 text-[11px] font-semibold text-amber-200 bg-slate-900/90 hover:bg-slate-800 border border-amber-400/35 rounded-xl transition-all duration-150 active:scale-[0.98] cursor-pointer"
+                  title="Carregar uma imagem do seu computador para este Take sem gastar créditos"
+                >
+                  <ImageIcon className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span>🖼️ Upload Imagem (€0,00)</span>
                 </button>
               </div>
             </div>
@@ -2389,19 +3031,148 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
           </div>
         )}
 
+        {customUploadNotice && (
+          <div className="px-5 py-2.5 bg-emerald-950/70 border-t border-emerald-500/40 text-xs text-emerald-200 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+              <span>{customUploadNotice}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setCustomUploadNotice(null)}
+              className="text-[11px] text-emerald-300 hover:text-white cursor-pointer"
+            >
+              Fechar
+            </button>
+          </div>
+        )}
+
+        {/* Zero-Credit Assembly Line Upload Bar (Upload Custom Videos or Storyboard Images + Apply 30 FPS Studio Finishing) */}
+        <div className="px-5 py-3 bg-slate-950/90 border-t border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-bold text-sky-300 flex items-center gap-1.5">
+              <Upload className="w-3.5 h-3.5 text-sky-400" />
+              <span>Linha de Montagem Manual (€ 0,00 · Sem Gastar Créditos):</span>
+            </span>
+
+            <button
+              type="button"
+              onClick={() => triggerUploadVideoForTake(activeTakeIndex)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-sky-200 bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/40 rounded-xl transition-all duration-150 cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5 text-sky-400" />
+              <span>📤 Subir Vídeo (Take 0{currentTake.numero_take})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={triggerUploadBatchVideos}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-emerald-200 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 rounded-xl transition-all duration-150 cursor-pointer"
+              title="Selecione vários vídeos MP4/WebM de uma vez e o estúdio preenche os Takes 01, 02, 03... automaticamente"
+            >
+              <Film className="w-3.5 h-3.5 text-emerald-400" />
+              <span>
+                📂 Subir Vídeos em Lote (01..0{project.takes.length})
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => triggerUploadImageForTake(activeTakeIndex)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-amber-200 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 rounded-xl transition-all duration-150 cursor-pointer"
+              title="Subir uma imagem estática para este Take (modo Storyboard animado com câmara 3D a € 0,00)"
+            >
+              <ImageIcon className="w-3.5 h-3.5 text-amber-400" />
+              <span>🖼️ Subir Imagem (Take 0{currentTake.numero_take})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={triggerUploadBatchImages}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-amber-100 bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 rounded-xl transition-all duration-150 cursor-pointer"
+              title="Selecione várias imagens (.png, .jpg, .webp) de uma vez para preencher o Storyboard completo (Takes 01..0N) sem gastar créditos"
+            >
+              <ImageIcon className="w-3.5 h-3.5 text-amber-300" />
+              <span>
+                🗂️ Subir Imagens em Lote · Storyboard (01..0{project.takes.length})
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={triggerUploadThumbnailImage}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-200 bg-slate-800/90 hover:bg-slate-700 border border-white/[0.12] rounded-xl transition-all duration-150 cursor-pointer"
+              title="Subir uma imagem personalizada para a Capa (Thumbnail) do vídeo (€ 0,00)"
+            >
+              <ImageIcon className="w-3.5 h-3.5 text-amber-400" />
+              <span>🖼️ Subir Capa</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={triggerUploadCustomMusic}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-fuchsia-200 bg-fuchsia-500/15 hover:bg-fuchsia-500/25 border border-fuchsia-400/45 rounded-xl transition-all duration-150 cursor-pointer"
+              title="Subir uma música real (.MP3 / .WAV) do seu computador para tocar como trilha sonora de fundo do episódio (€ 0,00)"
+            >
+              <Volume2 className="w-3.5 h-3.5 text-fuchsia-300" />
+              <span>
+                {postConfig.customBgMusicName
+                  ? `🎵 ${postConfig.customBgMusicName.slice(0, 18)}...`
+                  : "🎵 Subir Música Real (.MP3/.WAV)"}
+              </span>
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={preferVeoNativeAudio ? "veo_native" : "wav_multivoice"}
+              onChange={(e) =>
+                setPreferVeoNativeAudio(e.target.value === "veo_native")
+              }
+              className="px-2.5 py-1.5 text-[11px] bg-slate-900 border border-white/[0.1] rounded-xl text-slate-200 focus:outline-none focus:border-amber-400 cursor-pointer"
+              title="Escolha se o vídeo final usa a voz original que já vem nos vídeos enviados ou a locução PT-BR do estúdio"
+            >
+              <option value="veo_native">
+                🔊 Manter Áudio/Voz Original do Vídeo Enviado (€ 0,00)
+              </option>
+              <option value="wav_multivoice">
+                🎙️ Usar Locução PT-BR do Estúdio nos Takes
+              </option>
+            </select>
+
+            <button
+              type="button"
+              onClick={handleApplyAgent7Finishing}
+              disabled={isAssemblingWebm || buildingFullMedia}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold text-slate-950 bg-gradient-to-r from-amber-400 to-amber-300 hover:from-amber-300 hover:to-yellow-200 rounded-xl shadow-sm transition-all duration-150 active:scale-[0.98] cursor-pointer disabled:opacity-50"
+            >
+              {isAssemblingWebm ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Wand2 className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {isAssemblingWebm
+                  ? `Editando (${assemblyProgressPct}%)...`
+                  : "⚡ Editar & Aplicar Acabamento (30 FPS · € 0,00)"}
+              </span>
+            </button>
+          </div>
+        </div>
+
         {/* Horizontal Timeline of Takes */}
         <div className="px-5 py-3.5 bg-slate-900/90 border-t border-white/[0.08] flex items-center gap-2.5 overflow-x-auto">
           {project.takes.map((take, idx) => {
             const isCurrent = idx === activeTakeIndex;
             return (
-              <button
+              <div
                 key={take.numero_take}
                 onClick={() => {
                   setIsPlaying(false);
                   setTakeProgress(0);
                   onSelectTake(idx);
                 }}
-                className={`min-w-[190px] text-left p-3 rounded-xl border transition-all duration-150 shrink-0 cursor-pointer ${
+                className={`min-w-[215px] text-left p-3 rounded-xl border transition-all duration-150 shrink-0 cursor-pointer ${
                   isCurrent
                     ? "bg-gradient-to-b from-amber-400/15 to-slate-800/90 border-amber-400 text-slate-100 shadow-[0_0_20px_-6px_rgba(251,191,36,0.25)]"
                     : "bg-slate-950/75 border-white/[0.07] text-slate-400 hover:border-white/[0.16] hover:-translate-y-0.5"
@@ -2415,7 +3186,7 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
                     {take.veoVideoUrl
                       ? "MP4 OK"
                       : take.sceneImageUrl
-                      ? "3D OK"
+                      ? "IMG OK"
                       : "PENDENTE"}
                     {take.audioUrl ? " · VOZ" : ""}
                   </span>
@@ -2426,7 +3197,42 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
                 <p className="text-[11px] text-slate-400 truncate mt-0.5">
                   {take.fala_ptbr}
                 </p>
-              </button>
+                <div className="mt-2 pt-1.5 border-t border-white/[0.06] flex items-center justify-between gap-1">
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        triggerUploadVideoForTake(idx);
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold text-sky-300 bg-sky-500/15 hover:bg-sky-500/30 border border-sky-400/35 cursor-pointer"
+                      title="Subir vídeo MP4/WebM para este Take (€ 0,00)"
+                    >
+                      <Upload className="w-2.5 h-2.5" />
+                      <span>{take.veoVideoUrl ? "MP4" : "+MP4"}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        triggerUploadImageForTake(idx);
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold text-amber-300 bg-amber-500/15 hover:bg-amber-500/30 border border-amber-400/35 cursor-pointer"
+                      title="Subir imagem de Storyboard para este Take (€ 0,00)"
+                    >
+                      <ImageIcon className="w-2.5 h-2.5" />
+                      <span>{take.sceneImageUrl ? "Imagem" : "+Imagem"}</span>
+                    </button>
+                  </div>
+
+                  {(take.veoVideoUrl || take.sceneImageUrl) && (
+                    <span className="text-[10px] font-mono text-emerald-400">
+                      ✓ Pronto
+                    </span>
+                  )}
+                </div>
+              </div>
             );
           })}
         </div>
@@ -2519,15 +3325,16 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
         {isAssemblingWebm && (
           <div className="space-y-1.5 bg-slate-950/90 border border-amber-500/30 p-3.5 rounded-xl">
             <div className="flex items-center justify-between text-xs font-mono tabular-nums text-amber-300">
-              <span>
+              <span ref={assemblyBottomTextRef}>
                 {buildStepText ||
                   "Unindo takes em movimento + áudio + acabamento..."}
               </span>
-              <span>{assemblyProgressPct}%</span>
+              <span ref={assemblyBottomPctRef}>{assemblyProgressPct}%</span>
             </div>
             <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
               <div
-                className="h-full bg-amber-400 transition-all duration-150"
+                ref={assemblyBottomBarRef}
+                className="h-full bg-amber-400"
                 style={{ width: `${assemblyProgressPct}%` }}
               />
             </div>
@@ -2560,26 +3367,40 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
           <div>
             <div className="flex items-center justify-between mb-1">
               <label className="block text-slate-400">
-                Pool de Música Instrumental (14 Trilhas):
+                Trilha Sonora em Música Real (Acústica / MP3):
               </label>
-              {postConfig.bgMusicMood !== "none" && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    playLiveMusicThemeSample(
-                      project.id,
-                      project.tema,
-                      postConfig.bgMusicMood,
-                      postConfig.variationSeed || 1
-                    )
-                  }
-                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-400 hover:text-amber-300 cursor-pointer"
-                  title="Ouvir amostra imediata da trilha selecionada"
-                >
-                  <Volume2 className="w-3 h-3" />
-                  <span>Ouvir Trilha</span>
-                </button>
-              )}
+              <div className="flex items-center gap-2">
+                {postConfig.bgMusicMood !== "none" && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        playLiveMusicThemeSample(
+                          project.id,
+                          project.tema,
+                          postConfig.bgMusicMood,
+                          postConfig.variationSeed || 1,
+                          postConfig.customBgMusicUrl,
+                          postConfig.bgMusicVolume ?? 1.0
+                        )
+                      }
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-400 hover:text-amber-300 cursor-pointer"
+                      title="Ouvir amostra imediata da trilha em música real selecionada"
+                    >
+                      <Volume2 className="w-3 h-3" />
+                      <span>Ouvir</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => stopLiveMusicThemeSample()}
+                      className="text-[10px] text-slate-400 hover:text-rose-300 cursor-pointer"
+                      title="Parar prévia da música"
+                    >
+                      Parar
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
             <select
               value={postConfig.bgMusicMood}
@@ -2589,13 +3410,21 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
                   ...p,
                   bgMusicMood: nextMood,
                 }));
+                if (nextMood === "custom_uploaded_mp3" && !postConfig.customBgMusicUrl) {
+                  triggerUploadCustomMusic();
+                  return;
+                }
                 if (nextMood !== "none") {
                   playLiveMusicThemeSample(
                     project.id,
                     project.tema,
                     nextMood,
-                    postConfig.variationSeed || 1
+                    postConfig.variationSeed || 1,
+                    postConfig.customBgMusicUrl,
+                    postConfig.bgMusicVolume ?? 1.0
                   );
+                } else {
+                  stopLiveMusicThemeSample();
                 }
               }}
               className="w-full px-3 py-2 bg-slate-950/90 border border-white/[0.08] rounded-xl text-slate-200 focus:outline-none focus:border-amber-400/80 transition-colors duration-150"
@@ -2606,6 +3435,83 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
                 </option>
               ))}
             </select>
+
+            <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1.5">
+              <button
+                type="button"
+                onClick={triggerUploadCustomMusic}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold text-fuchsia-200 bg-fuchsia-500/15 hover:bg-fuchsia-500/25 border border-fuchsia-400/40 cursor-pointer"
+                title="Carregar um ficheiro MP3 ou WAV do seu computador para usar como trilha sonora real"
+              >
+                <Upload className="w-3 h-3 text-fuchsia-300" />
+                <span>
+                  {postConfig.customBgMusicName
+                    ? `🎵 ${postConfig.customBgMusicName.slice(0, 20)}`
+                    : "🎵 Subir Meu MP3/WAV (€ 0,00)"}
+                </span>
+              </button>
+
+              <select
+                value={String(postConfig.bgMusicVolume ?? 1.0)}
+                onChange={(e) => {
+                  const nextVol = parseFloat(e.target.value) || 1.0;
+                  setPostConfig((p) => ({
+                    ...p,
+                    bgMusicVolume: nextVol,
+                  }));
+                }}
+                className="px-2 py-1 text-[11px] bg-slate-950/90 border border-white/[0.08] rounded-lg text-slate-300 focus:outline-none focus:border-amber-400 cursor-pointer"
+                title="Volume da trilha sonora de fundo"
+              >
+                <option value="0.5">Vol. Música: 50% (Suave)</option>
+                <option value="0.8">Vol. Música: 80%</option>
+                <option value="1">Vol. Música: 100% (Padrão)</option>
+                <option value="1.3">Vol. Música: 130% (Destaque)</option>
+                <option value="1.6">Vol. Música: 160% (Forte)</option>
+              </select>
+            </div>
+
+            {savedCustomMusic.length > 0 && (
+              <div className="mt-1.5 flex items-center gap-1.5">
+                <span className="text-[10px] text-slate-400 shrink-0">
+                  Salvas:
+                </span>
+                <select
+                  value={postConfig.customBgMusicUrl || ""}
+                  onChange={(e) => {
+                    const chosenUrl = e.target.value;
+                    if (!chosenUrl) return;
+                    const found = savedCustomMusic.find(
+                      (m) => m.dataUrl === chosenUrl
+                    );
+                    if (found) {
+                      setPostConfig((p) => ({
+                        ...p,
+                        bgMusicMood: "custom_uploaded_mp3",
+                        customBgMusicUrl: found.dataUrl,
+                        customBgMusicName: found.name,
+                      }));
+                      playLiveMusicThemeSample(
+                        project.id,
+                        project.tema,
+                        "custom_uploaded_mp3",
+                        postConfig.variationSeed || 1,
+                        found.dataUrl,
+                        postConfig.bgMusicVolume ?? 1.0
+                      );
+                    }
+                  }}
+                  className="w-full px-2 py-1 text-[10px] bg-slate-950/80 border border-fuchsia-400/30 rounded-lg text-fuchsia-200 focus:outline-none cursor-pointer"
+                >
+                  <option value="">Escolher música MP3 salva...</option>
+                  {savedCustomMusic.map((item) => (
+                    <option key={item.id} value={item.dataUrl}>
+                      🎵 {item.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
 
           <div>

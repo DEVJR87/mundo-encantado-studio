@@ -39,18 +39,16 @@ export function loadImageElementSafe(
   });
 }
 
-// Determines whether a take with a Veo MP4 clip should use its native lip-sync speech instead of a separate WAV voiceover
+// Determines whether a take with a Veo or uploaded MP4/WebM clip should use its native video audio instead of a separate WAV voiceover
 export function shouldUseNativeVeoAudio(
-  take: FlowTake,
+  _take: FlowTake,
   veoUrl: string | null | undefined,
   audUrl: string | null | undefined,
   preferVeoNativeAudio: boolean
 ): boolean {
   if (!veoUrl) return false;
+  if (preferVeoNativeAudio) return true;
   if (!audUrl) return true;
-  if (preferVeoNativeAudio && take.tipo_audio !== "voice_over") {
-    return true;
-  }
   return false;
 }
 
@@ -133,4 +131,45 @@ export async function resolveProjectVideoBlob(
     }
   } catch {}
   return null;
+}
+
+// Safely revokes any transient blob: ObjectURL to prevent browser RAM memory leaks when takes/projects are replaced or deleted
+export function revokeObjectUrlSafe(url?: string | null): void {
+  if (!url || typeof url !== "string") return;
+  if (url.startsWith("blob:")) {
+    try {
+      URL.revokeObjectURL(url);
+    } catch {}
+  }
+}
+
+// Compresses a scene image Data URL or Blob URL into a lightweight JPEG Data URL (< 600 KB) so Vercel serverless functions never fail with HTTP 413 (4.5 MB payload limit)
+export async function compressImageDataUrlForApi(
+  imageUrl?: string | null,
+  maxDimension = 1280,
+  quality = 0.84
+): Promise<string | undefined> {
+  if (!imageUrl || imageUrl.startsWith("data:image/svg+xml")) return undefined;
+  try {
+    const img = await loadImageElementSafe(imageUrl);
+    if (!img || !img.naturalWidth || !img.naturalHeight) {
+      return imageUrl.startsWith("data:") ? imageUrl : undefined;
+    }
+    let w = img.naturalWidth;
+    let h = img.naturalHeight;
+    if (w > maxDimension || h > maxDimension) {
+      const scale = maxDimension / Math.max(w, h);
+      w = Math.max(1, Math.round(w * scale));
+      h = Math.max(1, Math.round(h * scale));
+    }
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return imageUrl.startsWith("data:") ? imageUrl : undefined;
+    ctx.drawImage(img, 0, 0, w, h);
+    return canvas.toDataURL("image/jpeg", quality);
+  } catch {
+    return imageUrl.startsWith("data:") ? imageUrl : undefined;
+  }
 }

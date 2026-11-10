@@ -265,6 +265,84 @@ function formatApiErrorResponse(
 const MASCOTE_PROMPT_FIXO =
   '3D Pixar/Disney animation style, cute 6-year-old boy with voluminous messy dark brown curly hair, big expressive brown eyes, rosy cheeks, wide joyful smile, wearing a bright yellow t-shirt with an orange collar and the colorful 3D text logo "Mundo Encantado" printed on the chest, warm cinematic lighting, vibrant colors, 8k';
 
+function resolveVisualStyleDirective(rawStyle?: string): {
+  id: string;
+  labelPtbr: string;
+  styleTagEn: string;
+  mascotPromptEn: string;
+  sceneFinishEn: string;
+} {
+  switch (rawStyle) {
+    case "cocomelon_nursery_3d":
+      return {
+        id: "cocomelon_nursery_3d",
+        labelPtbr:
+          "🍉 Estilo Cocomelon / Little Baby Bum (3D Infantil Colorido & Musical)",
+        styleTagEn:
+          "Cocomelon and Little Baby Bum 3D preschool nursery animation style, cute chubby toddler proportions, oversized glossy round eyes, ultra-bright saturated primary colors, soft cheerful nursery lighting",
+        mascotPromptEn:
+          'Cocomelon 3D preschool nursery animation style, cute chubby 5-year-old boy with big round head, voluminous dark brown curly hair, oversized glossy brown eyes, rosy cheeks, wide cheerful smile, wearing a bright yellow t-shirt with an orange collar and the colorful text logo "Mundo Encantado" on the chest, bright primary colors, 8k',
+        sceneFinishEn:
+          "Pure Cocomelon 3D preschool nursery animation scene frame, ultra-bright cheerful colors, strictly no floating titles in the sky, no speech bubbles, no text or subtitles on screen.",
+      };
+    case "bluey_2d_cartoon":
+      return {
+        id: "bluey_2d_cartoon",
+        labelPtbr: "🎨 Desenho 2D TV Infantil (Estilo Bluey / Peppa)",
+        styleTagEn:
+          "Modern charming 2D children's TV cartoon illustration style inspired by Bluey, clean friendly vector shapes, soft pastel and warm vibrant colors, expressive 2D character animation",
+        mascotPromptEn:
+          'Modern 2D children\'s TV cartoon style, cute 6-year-old boy with messy dark brown curly hair, big expressive brown eyes, rosy cheeks, wide joyful smile, wearing a bright yellow t-shirt with an orange collar and the colorful logo "Mundo Encantado" on the chest, clean 2D vector lines, warm pastel and vibrant colors',
+        sceneFinishEn:
+          "Pure 2D children's TV cartoon illustration scene frame, clean friendly vector art, strictly no floating titles in the sky, no speech bubbles, no text or subtitles on screen.",
+      };
+    case "watercolor_storybook":
+      return {
+        id: "watercolor_storybook",
+        labelPtbr: "📖 Livro de Histórias Aquarela Mágica (Storybook)",
+        styleTagEn:
+          "Enchanted children's storybook watercolor and gouache illustration style, hand-painted soft brush textures, warm golden fairy-tale glow, gentle expressive characters",
+        mascotPromptEn:
+          'Enchanted children\'s storybook watercolor and gouache illustration style, cute 6-year-old boy with dark brown curly hair, big expressive brown eyes, rosy cheeks, wearing a bright yellow t-shirt with the colorful logo "Mundo Encantado" on the chest, warm golden fairy-tale glow, hand-painted textures',
+        sceneFinishEn:
+          "Pure enchanted children's storybook watercolor illustration scene frame, hand-painted textures, strictly no floating titles in the sky, no speech bubbles, no text or subtitles on screen.",
+      };
+    case "claymation_stopmotion":
+      return {
+        id: "claymation_stopmotion",
+        labelPtbr: "🧶 Massinha 3D / Stop-Motion (Estilo Claymation)",
+        styleTagEn:
+          "Charming Aardman-inspired 3D claymation stop-motion animation style, handcrafted soft plasticine clay and felt textures, miniature diorama set lighting, adorable tactile characters",
+        mascotPromptEn:
+          '3D claymation stop-motion animation style, handcrafted plasticine clay cute 6-year-old boy with sculpted dark brown curly hair, big expressive brown eyes, rosy cheeks, wearing a bright yellow t-shirt with the colorful logo "Mundo Encantado" on the chest, warm miniature studio lighting, 8k',
+        sceneFinishEn:
+          "Pure 3D claymation stop-motion diorama scene frame, handcrafted plasticine and felt textures, strictly no floating titles in the sky, no speech bubbles, no text or subtitles on screen.",
+      };
+    case "superbook_anime_2d":
+      return {
+        id: "superbook_anime_2d",
+        labelPtbr: "✨ Anime Bíblico Infantil (Estilo Superbook 2D)",
+        styleTagEn:
+          "Superbook-inspired vibrant 2D Christian adventure animation style, crisp cel-shaded linework, glowing celestial light effects, expressive heroic children's anime aesthetics",
+        mascotPromptEn:
+          'Superbook-inspired vibrant 2D adventure animation style, cute 6-year-old boy with voluminous dark brown curly hair, big shining brown eyes, joyful smile, wearing a bright yellow t-shirt with an orange collar and the colorful logo "Mundo Encantado" on the chest, crisp cel-shaded 2D art, glowing rim light',
+        sceneFinishEn:
+          "Pure Superbook-inspired 2D adventure animation scene frame, crisp cel-shaded linework, strictly no floating titles in the sky, no speech bubbles, no text or subtitles on screen.",
+      };
+    case "disney_pixar_3d":
+    default:
+      return {
+        id: "disney_pixar_3d",
+        labelPtbr: "🎬 Disney / Pixar 3D Cinematográfico (Padrão Oficial)",
+        styleTagEn:
+          "3D Pixar/Disney animation style, warm cinematic lighting, vibrant colors",
+        mascotPromptEn: MASCOTE_PROMPT_FIXO,
+        sceneFinishEn:
+          "Pure 3D Pixar movie scene frame, strictly no floating titles in the sky, no speech bubbles, no text or subtitles on screen.",
+      };
+  }
+}
+
 function deriveImpactCoverTitlePtbr(
   tema: string,
   rawCoverTitle?: string
@@ -286,12 +364,14 @@ function deriveImpactCoverTitlePtbr(
 function enforceOfficial3ZonePosterPrompt(
   rawPromptEn: string,
   coverTitlePtbr: string,
-  aspectRatio: "16:9" | "9:16"
+  aspectRatio: "16:9" | "9:16",
+  animationStyle?: string
 ): string {
   const aspectPrefix =
     aspectRatio === "9:16"
       ? "Vertical 9:16 aspect ratio"
       : "16:9 widescreen aspect ratio";
+  const visualCfg = resolveVisualStyleDirective(animationStyle);
   const safeTitle = coverTitlePtbr.replace(/"/g, "'").trim();
   const cleanScene = (rawPromptEn || "")
     .replace(/^Vertical 9:16 aspect ratio,?\s*/i, "")
@@ -303,10 +383,10 @@ function enforceOfficial3ZonePosterPrompt(
     cleanScene.toUpperCase().includes(safeTitle);
 
   if (hasWoodenSignTitle && cleanScene.includes("MUNDO ENCANTADO")) {
-    return `${aspectPrefix}, ${cleanScene}`;
+    return `${aspectPrefix}, ${visualCfg.styleTagEn}, ${cleanScene}`;
   }
 
-  return `${aspectPrefix}, 3D Pixar/Disney movie poster masterpiece, vibrant high-CTR composition divided into 3 clear visual zones: (1) TOP ZONE: at the top of the bright sky among fluffy white clouds and glowing 3D golden stars, the giant colorful 3D text logo "MUNDO ENCANTADO" (bold yellow "MUNDO" on top, rainbow multicolor "ENCANTADO" below with strong outline) with a cute 6-year-old boy with voluminous dark brown curly hair and a yellow t-shirt peeking playfully from the top-left cloud giving a cheerful thumbs-up gesture; (2) CENTER ZONE: ${cleanScene}, while in the lower-right foreground the cute curly-haired mascot boy in a bright yellow t-shirt looks up at the main biblical character in wide-eyed amazement with both hands on his cheeks; (3) BOTTOM ZONE: at the bottom foreground, a rustic wooden plank sign board featuring the giant, ultra-legible 3D block title "${safeTitle}" in glossy golden-yellow and white 3D letters with a thick vibrant red 3D outline, warm golden rim lighting, ultra vibrant colors, 8k`;
+  return `${aspectPrefix}, ${visualCfg.styleTagEn}, movie poster masterpiece, vibrant high-CTR composition divided into 3 clear visual zones: (1) TOP ZONE: at the top of the bright sky among fluffy white clouds and glowing golden stars, the giant colorful 3D text logo "MUNDO ENCANTADO" (bold yellow "MUNDO" on top, rainbow multicolor "ENCANTADO" below with strong outline) with a cute 6-year-old boy with voluminous dark brown curly hair and a yellow t-shirt peeking playfully from the top-left cloud giving a cheerful thumbs-up gesture; (2) CENTER ZONE: ${cleanScene}, while in the lower-right foreground the cute curly-haired mascot boy in a bright yellow t-shirt looks up at the main biblical character in wide-eyed amazement with both hands on his cheeks; (3) BOTTOM ZONE: at the bottom foreground, a rustic wooden plank sign board featuring the giant, ultra-legible 3D block title "${safeTitle}" in glossy golden-yellow and white 3D letters with a thick vibrant red 3D outline, warm golden rim lighting, ultra vibrant colors, 8k`;
 }
 
 const VIRAL_YOUTUBE_ANGLES_POOL = [
@@ -476,7 +556,9 @@ async function fetchYouTubeOembedMetadata(rawUrl: string): Promise<{
   authorName: string;
   thumbnailUrl: string;
 }> {
-  const { videoId, isShorts, canonicalWatchUrl } = extractYouTubeInfo(rawUrl);
+  const { videoId, isShorts: urlHasShorts, canonicalWatchUrl } =
+    extractYouTubeInfo(rawUrl);
+  let isShorts = urlHasShorts;
   let title = "";
   let authorName = "";
   let thumbnailUrl = videoId
@@ -486,21 +568,46 @@ async function fetchYouTubeOembedMetadata(rawUrl: string): Promise<{
   if (videoId) {
     try {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 5000);
-      const oembedResp = await fetch(
-        `https://www.youtube.com/oembed?url=${encodeURIComponent(
-          canonicalWatchUrl
-        )}&format=json`,
-        { signal: controller.signal }
-      );
+      const timeout = setTimeout(() => controller.abort(), 4500);
+      const [oembedResp, shortsProbeResp] = await Promise.all([
+        fetch(
+          `https://www.youtube.com/oembed?url=${encodeURIComponent(
+            canonicalWatchUrl
+          )}&format=json`,
+          { signal: controller.signal }
+        ).catch(() => null),
+        !isShorts
+          ? fetch(`https://www.youtube.com/shorts/${videoId}`, {
+              method: "HEAD",
+              redirect: "manual",
+              headers: {
+                "User-Agent":
+                  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+              },
+              signal: controller.signal,
+            }).catch(() => null)
+          : Promise.resolve(null),
+      ]);
       clearTimeout(timeout);
-      if (oembedResp.ok) {
+
+      if (oembedResp && oembedResp.ok) {
         const meta: any = await oembedResp.json();
         title = String(meta?.title || "").trim();
         authorName = String(meta?.author_name || "").trim();
         if (meta?.thumbnail_url) {
           thumbnailUrl = String(meta.thumbnail_url);
         }
+        if (
+          Number(meta?.height) > Number(meta?.width) ||
+          /#shorts|\bshorts\b/i.test(title)
+        ) {
+          isShorts = true;
+        }
+      }
+
+      // YouTube returns HTTP 200 on /shorts/{id} ONLY when the video is genuinely a Short (16:9 videos return 303 redirect to /watch)
+      if (shortsProbeResp && shortsProbeResp.status === 200) {
+        isShorts = true;
       }
     } catch {}
   }
@@ -633,6 +740,7 @@ app.post("/api/youstory/analyze-youtube-reference", async (req, res) => {
       type: Type.OBJECT,
       properties: {
         tema_sugerido_ptbr: { type: Type.STRING },
+        resumo_adaptacao_historia_ptbr: { type: Type.STRING },
         estilo_narracao_sugerido: {
           type: Type.STRING,
           description:
@@ -640,14 +748,17 @@ app.post("/api/youstory/analyze-youtube-reference", async (req, res) => {
         },
         modelo_sugerido: { type: Type.INTEGER },
         proporcao_sugerida: { type: Type.STRING },
+        takes_sugeridos: { type: Type.INTEGER },
         formula_viral_resumo: { type: Type.STRING },
         instrucao_clonagem_estilo: { type: Type.STRING },
       },
       required: [
         "tema_sugerido_ptbr",
+        "resumo_adaptacao_historia_ptbr",
         "estilo_narracao_sugerido",
         "modelo_sugerido",
         "proporcao_sugerida",
+        "takes_sugeridos",
         "formula_viral_resumo",
         "instrucao_clonagem_estilo",
       ],
@@ -655,55 +766,58 @@ app.post("/api/youstory/analyze-youtube-reference", async (req, res) => {
 
     const promptText = `Você é o Diretor Criativo do canal infantil cristão 3D Pixar "Mundo Encantado (YouStoryAI)" (público 2 a 8 anos, 100% PT-BR).
 Analise este vídeo de referência do YouTube:
-- Link: ${meta.canonicalWatchUrl} (${meta.isShorts ? "YouTube Shorts Vertical 9:16" : "Vídeo YouTube"})
+- Link: ${meta.canonicalWatchUrl} (${
+      meta.isShorts
+        ? "Detectado como YouTube Shorts Vertical 9:16"
+        : "Vídeo do YouTube"
+    })
 - Título Original Detectado: "${meta.title || "Vídeo de Referência YouTube"}"
 - Canal de Origem: "${meta.authorName || "Canal YouTube"}"
 ${
   temaOpcional
-    ? `- Tema solicitado pelo utilizador para aplicar esta fórmula: "${temaOpcional}"`
+    ? `- Tema solicitado pelo utilizador para adaptar com esta referência: "${temaOpcional}"`
     : ""
 }
 
-Sua tarefa é fazer uma Engenharia Reversa Criativa (sem plágio) para criarmos uma versão 100% original e inédita no universo 3D Pixar do Mundo Encantado com a MESMA FÓRMULA DE RETENÇÃO, RITMO E ESTILO NARRATIVO deste vídeo:
-1. "tema_sugerido_ptbr": Sugira um tema bíblico/infantil irresistível em PT-BR inspirado neste vídeo (ou adapte para "${temaOpcional}" se foi informado).
-2. "estilo_narracao_sugerido": Escolha entre "narracao_100_pura" (100% apenas narrador contando a história), "voice_over_narrador" (narrador na história + mascote), "narracao_oracao_suave" (oração/devocional em off), "lip_sync_1a_pessoa" (personagem falando em 1ª pessoa), "dialogo_misto" ou "dialogo_100_personagens".
-3. "modelo_sugerido": 1 (História Completa 16:9), 2 (Vlog 1ª Pessoa 16:9), 3 (Oração/Fé 16:9), 4 (Relato 1ª Pessoa Short 9:16) ou 5 (Curiosidade Express Short 9:16).
-4. "proporcao_sugerida": "${meta.isShorts ? "9:16" : "16:9"}".
-5. "formula_viral_resumo": Explique em 2 frases curtas (PT-BR) como funciona o gancho, o ritmo e o estilo de narração deste vídeo.
-6. "instrucao_clonagem_estilo": Escreva diretrizes detalhadas para o nosso Roteirista replicar o ritmo, o tipo de gancho inicial, a cadência das frases e a estrutura emocional deste vídeo de referência.`;
+Sua tarefa é fazer uma Engenharia Reversa Criativa (sem plágio) para criarmos uma versão 100% original e inédita no universo 3D Pixar do Mundo Encantado adaptada à HISTÓRIA, TEMA, FORMATO e ESTILO NARRATIVO deste vídeo:
+1. "tema_sugerido_ptbr": O tema central da história adaptado em PT-BR (ex: se o vídeo é "Jesus loves the kids | Let the little children come to me", sugira "Jesus e o Abraço das Crianças: Deixai Vir a Mim os Pequeninos", ou adapte para "${temaOpcional}" se foi informado).
+2. "resumo_adaptacao_historia_ptbr": Descreva em 1 a 2 frases em PT-BR o arco da história que vamos criar (como começa, o momento mais emocionante da cena e a lição de amor/fé) para o utilizador poder editar se quiser.
+3. "estilo_narracao_sugerido": Escolha entre "narracao_100_pura" (100% apenas narrador contando a história), "voice_over_narrador" (narrador na história + mascote), "narracao_oracao_suave" (oração/devocional em off), "lip_sync_1a_pessoa" (personagem falando em 1ª pessoa), "dialogo_misto" ou "dialogo_100_personagens".
+4. "proporcao_sugerida": Se for um Short ou vídeo curto vertical, retorne OBRIGATORIAMENTE "9:16". Caso seja um filme longo horizontal, retorne "16:9".
+5. "takes_sugeridos": Se for Short ("9:16"), retorne 6 (48 segundos) ou 5 (40 segundos). Se for horizontal longo ("16:9"), retorne 12 ou 15.
+6. "modelo_sugerido": Se "9:16", retorne 4 (Short Narrativo 48s) ou 5 (Short Curiosidade 40s). NUNCA sugira Modelo 1 para um Short 9:16! Se "16:9", retorne 1, 2 ou 3.
+7. "formula_viral_resumo": Explique em 2 frases curtas (PT-BR) como funciona o gancho, a emoção visual e o ritmo deste vídeo.
+8. "instrucao_clonagem_estilo": Diretrizes detalhadas para o nosso Roteirista criar uma história parecida com a deste vídeo (mesmo clima emocional, tipo de cenas, ritmo e lição), adaptada ao universo 3D Pixar do Mundo Encantado.`;
 
-    let response;
-    try {
-      response = await generateWithResilience({
-        primaryModel: "gemini-3.8-flash",
-        fallbackModel: "gemini-3.1-flash-lite",
-        contents: [
-          {
-            fileData: {
-              fileUri: meta.canonicalWatchUrl,
-              mimeType: "video/*",
-            },
-          },
-          { text: promptText },
-        ],
-        config: {
-          responseMimeType: "application/json",
-          responseSchema: analysisSchema,
-        },
-      });
-    } catch {
-      response = await generateWithResilience({
-        primaryModel: "gemini-3.8-flash",
-        fallbackModel: "gemini-3.1-flash-lite",
-        contents: promptText,
-        config: {
-          responseMimeType: "application/json",
-          responseSchema: analysisSchema,
-        },
-      });
-    }
+    const response = await generateWithResilience({
+      primaryModel: "gemini-3.1-flash-lite",
+      fallbackModel: "gemini-3.8-flash",
+      contents: promptText,
+      config: {
+        responseMimeType: "application/json",
+        responseSchema: analysisSchema,
+      },
+    });
 
     const parsed = JSON.parse((response.text ?? "{}").trim());
+    const finalIsShorts =
+      meta.isShorts || parsed.proporcao_sugerida === "9:16";
+    const finalProporcao: "9:16" | "16:9" = finalIsShorts ? "9:16" : "16:9";
+    const finalTakes = finalIsShorts
+      ? parsed.takes_sugeridos === 5
+        ? 5
+        : 6
+      : Number(parsed.takes_sugeridos) >= 8
+      ? Number(parsed.takes_sugeridos)
+      : 12;
+    const finalModelo = finalIsShorts
+      ? parsed.modelo_sugerido === 5
+        ? 5
+        : 4
+      : parsed.modelo_sugerido >= 1 && parsed.modelo_sugerido <= 3
+      ? parsed.modelo_sugerido
+      : 1;
+
     return res.json({
       success: true,
       reference: {
@@ -712,8 +826,11 @@ Sua tarefa é fazer uma Engenharia Reversa Criativa (sem plágio) para criarmos 
         title: meta.title || parsed.tema_sugerido_ptbr || "Vídeo de Referência",
         authorName: meta.authorName || "YouTube",
         thumbnailUrl: meta.thumbnailUrl,
-        isShorts: meta.isShorts,
+        isShorts: finalIsShorts,
         ...parsed,
+        proporcao_sugerida: finalProporcao,
+        takes_sugeridos: finalTakes,
+        modelo_sugerido: finalModelo,
       },
     });
   } catch (error: any) {
@@ -733,12 +850,22 @@ app.post("/api/youstory/generate", async (req, res) => {
       tema: rawTema,
       modelo = 5,
       estiloNarracao = "auto_modelo",
+      estiloVisual = "disney_pixar_3d",
       modoVoz = "Modo C (100% Diálogo)",
       opcaoModelo5 = "Opção 2 (Em Primeira Pessoa / Lip-Sync)",
       youtubeReferenceUrl = "",
       youtubeReferenceAnalysis = null,
+      youtubeCustomProporcao,
+      youtubeCustomTakesCount,
+      youtubeAdaptationNotes = "",
       customModelConfig,
     } = req.body;
+
+    const effectiveVisualStyle = resolveVisualStyleDirective(
+      estiloVisual && estiloVisual !== "auto_modelo"
+        ? estiloVisual
+        : customModelConfig?.estiloVisual || "disney_pixar_3d"
+    );
 
     let tema = String(rawTema || "").trim();
     const cleanYtUrl = String(youtubeReferenceUrl || "").trim();
@@ -766,8 +893,15 @@ app.post("/api/youstory/generate", async (req, res) => {
     const modelNum = Number(modelo) || 5;
     const defaultIsVertical = modelNum === 4 || modelNum === 5;
     const proporcao: "16:9" | "9:16" =
-      customModelConfig?.proporcao === "9:16" ||
-      customModelConfig?.proporcao === "16:9"
+      cleanYtUrl &&
+      (youtubeCustomProporcao === "9:16" || youtubeCustomProporcao === "16:9")
+        ? youtubeCustomProporcao
+        : cleanYtUrl &&
+          (youtubeReferenceAnalysis?.proporcao_sugerida === "9:16" ||
+            ytMeta?.isShorts)
+        ? "9:16"
+        : customModelConfig?.proporcao === "9:16" ||
+          customModelConfig?.proporcao === "16:9"
         ? customModelConfig.proporcao
         : defaultIsVertical
         ? "9:16"
@@ -789,6 +923,14 @@ app.post("/api/youstory/generate", async (req, res) => {
     let effectiveSpeechStyle = "dialogo_misto";
     if (validSpeechStyles.includes(estiloNarracao)) {
       effectiveSpeechStyle = estiloNarracao;
+    } else if (
+      cleanYtUrl &&
+      youtubeReferenceAnalysis?.estilo_narracao_sugerido &&
+      validSpeechStyles.includes(
+        youtubeReferenceAnalysis.estilo_narracao_sugerido
+      )
+    ) {
+      effectiveSpeechStyle = youtubeReferenceAnalysis.estilo_narracao_sugerido;
     } else if (
       customModelConfig?.estiloFala &&
       validSpeechStyles.includes(customModelConfig.estiloFala)
@@ -818,9 +960,16 @@ app.post("/api/youstory/generate", async (req, res) => {
       5: 5,
     };
     const customTakesCount =
-      Number(customModelConfig?.takesCount) ||
-      defaultTakesByModel[modelNum] ||
-      6;
+      cleanYtUrl && Number(youtubeCustomTakesCount) >= 3
+        ? Math.min(18, Math.max(3, Number(youtubeCustomTakesCount)))
+        : cleanYtUrl && Number(youtubeReferenceAnalysis?.takes_sugeridos) >= 3
+        ? Math.min(
+            18,
+            Math.max(3, Number(youtubeReferenceAnalysis.takes_sugeridos))
+          )
+        : Number(customModelConfig?.takesCount) ||
+          defaultTakesByModel[modelNum] ||
+          6;
     const totalSeconds = customTakesCount * 8;
     const penultimateTake = Math.max(2, customTakesCount - 1);
 
@@ -831,13 +980,33 @@ app.post("/api/youstory/generate", async (req, res) => {
       totalSeconds
     );
 
-    const takesCountRule = `MODELO ${modelNum} CONFIGURADO (${
-      customModelConfig?.nome || `Modelo ${modelNum}`
-    } | Proporção ${proporcao} | EXATAMENTE ${customTakesCount} Takes de 8s = ${totalSeconds} Segundos no total):
+    const takesCountRule = cleanYtUrl
+      ? `MODO ESPECIAL ATIVO: VÍDEO BASEADO EM MODELO DO YOUTUBE (Proporção ${proporcao} | EXATAMENTE ${customTakesCount} Takes de 8s = ${totalSeconds} Segundos no total):
+DIRETIVA OBRIGATÓRIA DE NARRAÇÃO / ESTILO DE FALA (PRIORIDADE MÁXIMA):
+${speechDirective.styleRuleText}
+
+COMO ADAPTAR A HISTÓRIA AO VÍDEO MODELO DO YOUTUBE:
+- Adapte a história "${tema}" seguindo fielmente o clima emocional, ritmo de cenas e estilo narrativo do vídeo de referência!
+${
+  youtubeAdaptationNotes
+    ? `- Notas de Adaptação da História definidas pelo utilizador: ${youtubeAdaptationNotes}`
+    : youtubeReferenceAnalysis?.resumo_adaptacao_historia_ptbr
+    ? `- Arco da História a Desenvolver: ${youtubeReferenceAnalysis.resumo_adaptacao_historia_ptbr}`
+    : ""
+}
+ARQUITETURA ELÁSTICA OBRIGATÓRIA PARA CABER EXATAMENTE EM ${customTakesCount} TAKES (${totalSeconds}s) SEM CORTAR A HISTÓRIA:
+${speechDirective.take01RuleText}
+- TAKES DO MEIO (Take 02 até Take 0${penultimateTake}): Você tem exatos ${
+          customTakesCount - 2
+        } takes centrais para desenvolver a história COMPLETA inspirada na referência (Início envolvente -> Clímax emocionante -> Conclusão e lição de amor/fé clara no Take 0${penultimateTake}). NUNCA deixe a história incompleta ou cortada no meio!
+${speechDirective.lastTakeRuleText}`
+      : `MODELO ${modelNum} CONFIGURADO (${
+          customModelConfig?.nome || `Modelo ${modelNum}`
+        } | Proporção ${proporcao} | EXATAMENTE ${customTakesCount} Takes de 8s = ${totalSeconds} Segundos no total):
 CONCEITO DO MODELO: ${
-      customModelConfig?.conceitoInstrucao ||
-      "História bíblica e moral em 3D Pixar com gancho forte nos primeiros 3 segundos, desenvolvimento emocionante e chamada final."
-    }
+          customModelConfig?.conceitoInstrucao ||
+          "História bíblica e moral em 3D Pixar com gancho forte nos primeiros 3 segundos, desenvolvimento emocionante e chamada final."
+        }
 DIRETIVA OBRIGATÓRIA DE NARRAÇÃO / ESTILO DE FALA (PRIORIDADE MÁXIMA):
 ${speechDirective.styleRuleText}
 ${
@@ -848,18 +1017,18 @@ ${
 ARQUITETURA ELÁSTICA OBRIGATÓRIA PARA CABER EXATAMENTE EM ${customTakesCount} TAKES (${totalSeconds}s) SEM CORTAR A HISTÓRIA:
 ${speechDirective.take01RuleText}
 - TAKES DO MEIO (Take 02 até Take 0${penultimateTake}): Você tem exatos ${
-      customTakesCount - 2
-    } takes centrais para contar a história COMPLETA (Início do acontecimento -> Clímax visual emocionante -> Conclusão e lição moral/espiritual clara no Take 0${penultimateTake}). NUNCA deixe a história incompleta ou cortada no meio!
+          customTakesCount - 2
+        } takes centrais para contar a história COMPLETA (Início do acontecimento -> Clímax visual emocionante -> Conclusão e lição moral/espiritual clara no Take 0${penultimateTake}). NUNCA deixe a história incompleta ou cortada no meio!
 ${speechDirective.lastTakeRuleText}`;
 
     const youtubeReferenceBlock = cleanYtUrl
-      ? `\n[MODELO DE REFERÊNCIA YOUTUBE — CLONAR FÓRMULA E ESTILO NARRATIVO (ZERO PLÁGIO)]:
+      ? `\n[MODELO DE REFERÊNCIA YOUTUBE — ADAPTAR HISTÓRIA, FÓRMULA E ESTILO NARRATIVO (ZERO PLÁGIO)]:
 - Link de Referência fornecido pelo utilizador: ${
           ytMeta?.canonicalWatchUrl || cleanYtUrl
         }
 ${
   ytMeta?.title
-    ? `- Título do Vídeo de Referência: "${ytMeta.title}" (Canal: ${
+    ? `- Título Original do Vídeo de Referência: "${ytMeta.title}" (Canal: ${
         ytMeta.authorName || "YouTube"
       })`
     : ""
@@ -870,13 +1039,20 @@ ${
     : ""
 }
 ${
+  youtubeAdaptationNotes
+    ? `- Adaptação da História Solicitada: ${youtubeAdaptationNotes}`
+    : youtubeReferenceAnalysis?.resumo_adaptacao_historia_ptbr
+    ? `- Resumo da Adaptação da História: ${youtubeReferenceAnalysis.resumo_adaptacao_historia_ptbr}`
+    : ""
+}
+${
   youtubeReferenceAnalysis?.instrucao_clonagem_estilo
     ? `- Diretriz de Clonagem Criativa: ${youtubeReferenceAnalysis.instrucao_clonagem_estilo}`
-    : "- Analise a estrutura de gancho, ritmo de cortes, estilo de narrativa e gatilhos de curiosidade deste vídeo de referência e aplique essa mesma estrutura vencedora de forma 100% original e inédita para o tema abaixo no universo 3D Pixar do Mundo Encantado."
+    : "- Analise a estrutura de gancho, ritmo de cortes, estilo de narrativa e gatilhos emocionais deste vídeo de referência e crie uma história parecida, 100% original e inédita para o tema abaixo no universo 3D Pixar do Mundo Encantado."
 }\n`
       : "";
 
-    const systemInstruction = `Você é o motor central de produção do canal "Mundo Encantado (YouStoryAI)", especializado em criar roteiros, prompts de geração de vídeo em movimento para Google Veo / Omni Flash em estilo 3D Disney/Pixar, locuções e SEO para o público infantil (2 a 8 anos).
+    const systemInstruction = `Você é o motor central de produção do canal "Mundo Encantado (YouStoryAI)", especializado em criar roteiros, prompts de geração de vídeo em movimento para Google Veo / Omni Flash no estilo visual infantil selecionado (${effectiveVisualStyle.labelPtbr} -> "${effectiveVisualStyle.styleTagEn}"), locuções e SEO para o público infantil (2 a 8 anos).
 
 REGRAS DE OURO INEGOCIÁVEIS (OBRIGATÓRIO CUMPRIR 100%):
 1. IDIOMA 100% PORTUGUÊS DO BRASIL (PT-BR):
@@ -885,21 +1061,21 @@ REGRAS DE OURO INEGOCIÁVEIS (OBRIGATÓRIO CUMPRIR 100%):
    - USE SEMPRE: "Te peguei", "você está orando", "deixa o seu like e se inscreve no canal".
    - ${
      speechDirective.isPureNarration
-       ? "MODO 100% APENAS NARRAÇÃO ATIVO: Todos os takes devem ter tipo_audio = 'voice_over' e personagem_voz = 'Narrador Contador de Histórias'. NUNCA coloque 'saying in Brazilian Portuguese' dentro do prompt_veo_en; coloque sempre 'no speaking, expressive facial reactions and cinematic 3D action'."
+       ? "MODO 100% APENAS NARRAÇÃO ATIVO: Todos os takes devem ter tipo_audio = 'voice_over' e personagem_voz = 'Narrador Contador de Histórias'. NUNCA coloque 'saying in Brazilian Portuguese' dentro do prompt_veo_en; coloque sempre 'no speaking, expressive facial reactions and cinematic action'."
        : 'Nos prompts visuais em inglês que possuam fala direta do personagem (tipo_audio = "lip_sync"), inclua obrigatoriamente no final da ação: saying in Brazilian Portuguese (PT-BR): "[fala exata em PT-BR]". Já nos takes narrados em off (tipo_audio = "voice_over"), coloque "no speaking, expressive facial reactions".'
    }
 
-2. ESTRUTURA DE PROMPTS (VISUAL EM EN COM MOVIMENTO + FALA/NARRAÇÃO EM PT-BR):
-   - Todo o cenário, iluminação, câmera, movimento físico dos personagens (walking, waving, smiling, pointing, expressive hand gestures, dynamic 3D animation) e roupas devem ser descritos em Inglês (EN) detalhado começando com "${aspectPrefix}, ".
+2. ESTRUTURA DE PROMPTS (VISUAL EM EN COM MOVIMENTO NO ESTILO "${effectiveVisualStyle.labelPtbr}" + FALA/NARRAÇÃO EM PT-BR):
+   - Todo o cenário, iluminação, câmera, movimento físico dos personagens (walking, waving, smiling, pointing, expressive hand gestures, dynamic animation) e roupas devem ser descritos em Inglês (EN) detalhado começando obrigatoriamente com "${aspectPrefix}, ${effectiveVisualStyle.styleTagEn}, ".
    - O texto falado ou narrado em Português do Brasil (PT-BR) vai em "fala_ptbr".
 
 3. DURAÇÃO EXATA DE 8 SEGUNDOS POR TAKE:
    - Cada take equivale a uma geração de vídeo de 8 segundos (duracao_segundos = 8).
    - As falas ou narrações de cada take devem ser curtas (1 a 2 frases rápidas, máximo 18 a 22 palavras) para caberem perfeitamente dentro dos 8 segundos sem cortar.
 
-4. MASCOTE OFICIAL DO CANAL (DESCRIÇÃO FIXA OBRIGATÓRIA):
+4. MASCOTE OFICIAL DO CANAL (DESCRIÇÃO FIXA OBRIGATÓRIA ADAPTADA AO ESTILO VISUAL):
    - Sempre que o Mascote aparecer (Obrigatório no Take 01 e no Último Take de todos os vídeos), use EXATAMENTE este prompt base:
-     ${MASCOTE_PROMPT_FIXO}
+     ${effectiveVisualStyle.mascotPromptEn}
 
 5. REGRA DE ABERTURA E FECHAMENTO (CTA FINAL):
    - TAKE 01 (Abertura): O Mascote Oficial abre sempre o vídeo dando boas-vindas ou aparecendo no gancho inicial sobre o tema.
@@ -1144,7 +1320,8 @@ Entregue o JSON rigorosamente estruturado contendo:
       parsed.thumbnail.prompt_en = enforceOfficial3ZonePosterPrompt(
         parsed.thumbnail.prompt_en || "",
         coverTitle,
-        proporcao
+        proporcao,
+        effectiveVisualStyle.id
       );
     }
 
@@ -1153,6 +1330,7 @@ Entregue o JSON rigorosamente estruturado contendo:
       generatedAt: new Date().toISOString(),
       resolvedTema: tema,
       effectiveSpeechStyle,
+      effectiveVisualStyle: effectiveVisualStyle.id,
       data: parsed,
     });
   } catch (error: any) {
@@ -1292,6 +1470,7 @@ app.post("/api/youstory/render-image", async (req, res) => {
       isThumbnail = false,
       coverTitlePtbr,
       tema,
+      animationStyle = "disney_pixar_3d",
     } = req.body;
 
     if (!promptEn || typeof promptEn !== "string") {
@@ -1302,17 +1481,28 @@ app.post("/api/youstory/render-image", async (req, res) => {
 
     const validAspect: "16:9" | "9:16" =
       aspectRatio === "9:16" ? "9:16" : "16:9";
+    const visualCfg = resolveVisualStyleDirective(animationStyle);
 
     const effectiveThumbTitle = isThumbnail
       ? deriveImpactCoverTitlePtbr(tema || "", coverTitlePtbr)
       : "";
+    const cleanedBasePrompt = promptEn.replace(
+      /,?\s*saying in Brazilian Portuguese \(PT-BR\):\s*["“].*?["”]$/i,
+      ""
+    );
+    const styledScenePrompt =
+      visualCfg.id !== "disney_pixar_3d"
+        ? `${visualCfg.styleTagEn}, ${cleanedBasePrompt.replace(/3D Pixar\/Disney( animation)? style,?\s*/gi, "")}. ${visualCfg.sceneFinishEn}`
+        : `${cleanedBasePrompt}. ${visualCfg.sceneFinishEn}`;
+
     const finalImagePrompt = isThumbnail
       ? enforceOfficial3ZonePosterPrompt(
           promptEn,
           effectiveThumbTitle,
-          validAspect
+          validAspect,
+          visualCfg.id
         )
-      : `${promptEn.replace(/,?\s*saying in Brazilian Portuguese \(PT-BR\):\s*["“].*?["”]$/i, "")}. Pure 3D Pixar movie scene frame, strictly no floating titles in the sky, no speech bubbles, no text or subtitles on screen.`;
+      : styledScenePrompt;
 
     const cacheKey = `${validAspect}::${isThumbnail ? "thumb3z" : "scene"}::${finalImagePrompt.trim()}`;
 
@@ -1732,6 +1922,72 @@ Regras obrigatórias:
     );
     return res.status(formatted.status).json(formatted.body);
   }
+});
+
+// Real Royalty-Free / Public Domain Instrumental Music Proxy Cache
+const realMusicBinaryCache = new Map<
+  string,
+  { buffer: Buffer; contentType: string }
+>();
+
+const REAL_INSTRUMENTAL_SOURCES: Record<string, string[]> = {
+  real_piano_mp3: [
+    "https://upload.wikimedia.org/wikipedia/commons/transcoded/e/eb/Erik_Satie_-_gymnopedies_-_la_1_ere._lent_et_douloureux.ogg/Erik_Satie_-_gymnopedies_-_la_1_ere._lent_et_douloureux.ogg.mp3",
+  ],
+  real_lullaby_mp3: [
+    "https://upload.wikimedia.org/wikipedia/commons/transcoded/6/6f/Brahms-waltz01.ogg/Brahms-waltz01.ogg.mp3",
+  ],
+  real_guitar_mp3: [
+    "https://upload.wikimedia.org/wikipedia/commons/transcoded/d/d4/Johann_Sebastian_Bach_-_Prelude_in_C_major%2C_BWV_846_-_Robert_Schroter.ogg/Johann_Sebastian_Bach_-_Prelude_in_C_major%2C_BWV_846_-_Robert_Schroter.ogg.mp3",
+  ],
+  real_orchestra_mp3: [
+    "https://upload.wikimedia.org/wikipedia/commons/transcoded/9/9f/Pachelbel%27s_Canon.ogg/Pachelbel%27s_Canon.ogg.mp3",
+  ],
+  real_adventure_mp3: [
+    "https://upload.wikimedia.org/wikipedia/commons/transcoded/3/3c/Edvard_Grieg_-_Peer_Gynt_Suite_No._1_-_I._Morning_Mood.ogg/Edvard_Grieg_-_Peer_Gynt_Suite_No._1_-_I._Morning_Mood.ogg.mp3",
+  ],
+};
+
+app.get("/api/youstory/real-music/:trackId", async (req, res) => {
+  const trackId = String(req.params.trackId || "").trim();
+  const cached = realMusicBinaryCache.get(trackId);
+  if (cached) {
+    res.setHeader("Content-Type", cached.contentType);
+    res.setHeader("Cache-Control", "public, max-age=86400");
+    return res.send(cached.buffer);
+  }
+
+  const urls = REAL_INSTRUMENTAL_SOURCES[trackId] || [];
+  for (const url of urls) {
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 5000);
+      const upstream = await fetch(url, {
+        headers: {
+          "User-Agent":
+            "MundoEncantadoYouStoryStudio/1.0 (https://aistudio.google.com)",
+        },
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
+      if (upstream.ok) {
+        const arr = await upstream.arrayBuffer();
+        if (arr.byteLength > 2048) {
+          const buf = Buffer.from(arr);
+          const contentType =
+            upstream.headers.get("content-type") || "audio/mpeg";
+          realMusicBinaryCache.set(trackId, { buffer: buf, contentType });
+          res.setHeader("Content-Type", contentType);
+          res.setHeader("Cache-Control", "public, max-age=86400");
+          return res.send(buf);
+        }
+      }
+    } catch {
+      // Fall through to client-side Real Acoustic Studio Engine
+    }
+  }
+
+  return res.status(204).end();
 });
 
 async function startServer() {

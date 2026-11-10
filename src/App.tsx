@@ -39,12 +39,14 @@ import { StudioSettingsModal } from "./components/StudioSettingsModal";
 import { ModelConfigModal } from "./components/ModelConfigModal";
 import { ApiCreditBalanceBadge } from "./components/ApiCreditBalanceBadge";
 import {
+  AnimationVisualStyle,
   CustomModelConfig,
   DEFAULT_MODELS_CONFIG,
   loadCustomModelsConfig,
   ModelSpeechStyle,
   saveCustomModelsConfig,
   SPEECH_STYLE_OPTIONS,
+  VISUAL_STYLE_OPTIONS,
 } from "./services/modelConfigStorage";
 import {
   extractYouTubeVideoId,
@@ -64,6 +66,7 @@ import {
   isCreditDepletionError,
   isRealRenderedThumbnail,
   parseApiJsonResponse,
+  revokeObjectUrlSafe,
 } from "./services/mediaBlobUtils";
 import {
   loadDiscordWebhookConfig,
@@ -176,6 +179,8 @@ export default function App() {
   const [estiloNarracao, setEstiloNarracao] = useState<
     ModelSpeechStyle | "auto_modelo"
   >("auto_modelo");
+  const [estiloVisual, setEstiloVisual] =
+    useState<AnimationVisualStyle>("disney_pixar_3d");
   const [youtubeReferenceUrl, setYoutubeReferenceUrl] = useState<string>("");
   const [isAnalyzingYoutubeRef, setIsAnalyzingYoutubeRef] =
     useState<boolean>(false);
@@ -187,12 +192,19 @@ export default function App() {
     thumbnailUrl: string;
     isShorts: boolean;
     tema_sugerido_ptbr: string;
+    resumo_adaptacao_historia_ptbr?: string;
     estilo_narracao_sugerido: ModelSpeechStyle;
     modelo_sugerido: number;
     proporcao_sugerida: string;
+    takes_sugeridos?: number;
     formula_viral_resumo: string;
     instrucao_clonagem_estilo: string;
   } | null>(null);
+  const [ytCustomProporcao, setYtCustomProporcao] = useState<"9:16" | "16:9">(
+    "9:16"
+  );
+  const [ytCustomTakesCount, setYtCustomTakesCount] = useState<number>(6);
+  const [ytAdaptationNotes, setYtAdaptationNotes] = useState<string>("");
   const [modoVozModelo1, setModoVozModelo1] = useState<string>(
     "Modo C (100% Diálogo)"
   );
@@ -356,6 +368,17 @@ export default function App() {
 
   const handleDeleteProject = (projectIdToDelete: string) => {
     setProjects((prev) => {
+      const target = prev.find((p) => p.id === projectIdToDelete);
+      if (target) {
+        revokeObjectUrlSafe(target.compiledVideoUrl);
+        revokeObjectUrlSafe(target.thumbnailUrl);
+        revokeObjectUrlSafe(target.postProduction?.customBgMusicUrl);
+        target.takes.forEach((t) => {
+          revokeObjectUrlSafe(t.sceneImageUrl);
+          revokeObjectUrlSafe(t.veoVideoUrl);
+          revokeObjectUrlSafe(t.audioUrl);
+        });
+      }
       const remaining = prev.filter((p) => p.id !== projectIdToDelete);
       if (selectedProjectId === projectIdToDelete) {
         setSelectedProjectId(remaining[0]?.id || "");
@@ -370,16 +393,19 @@ export default function App() {
     setProjects((prev) =>
       prev.map((proj) => {
         if (proj.id !== currentProject.id) return proj;
-        const updatedTakes = proj.takes.map((t, idx) =>
-          idx === takeIndex
-            ? {
-                ...t,
-                sceneImageUrl: undefined,
-                veoVideoUrl: undefined,
-                audioUrl: undefined,
-              }
-            : t
-        );
+        revokeObjectUrlSafe(proj.compiledVideoUrl);
+        const updatedTakes = proj.takes.map((t, idx) => {
+          if (idx !== takeIndex) return t;
+          revokeObjectUrlSafe(t.sceneImageUrl);
+          revokeObjectUrlSafe(t.veoVideoUrl);
+          revokeObjectUrlSafe(t.audioUrl);
+          return {
+            ...t,
+            sceneImageUrl: undefined,
+            veoVideoUrl: undefined,
+            audioUrl: undefined,
+          };
+        });
         return {
           ...proj,
           takes: updatedTakes,
@@ -399,9 +425,13 @@ export default function App() {
     setProjects((prev) =>
       prev.map((proj) => {
         if (proj.id !== currentProject.id) return proj;
-        const updatedTakes = proj.takes.map((t, idx) =>
-          idx === takeIndex ? { ...t, audioUrl } : t
-        );
+        const updatedTakes = proj.takes.map((t, idx) => {
+          if (idx !== takeIndex) return t;
+          if (t.audioUrl && t.audioUrl !== audioUrl) {
+            revokeObjectUrlSafe(t.audioUrl);
+          }
+          return { ...t, audioUrl };
+        });
         return { ...proj, takes: updatedTakes };
       })
     );
@@ -411,9 +441,13 @@ export default function App() {
     setProjects((prev) =>
       prev.map((proj) => {
         if (proj.id !== currentProject.id) return proj;
-        const updatedTakes = proj.takes.map((t, idx) =>
-          idx === takeIndex ? { ...t, sceneImageUrl } : t
-        );
+        const updatedTakes = proj.takes.map((t, idx) => {
+          if (idx !== takeIndex) return t;
+          if (t.sceneImageUrl && t.sceneImageUrl !== sceneImageUrl) {
+            revokeObjectUrlSafe(t.sceneImageUrl);
+          }
+          return { ...t, sceneImageUrl };
+        });
         return { ...proj, takes: updatedTakes };
       })
     );
@@ -423,9 +457,13 @@ export default function App() {
     setProjects((prev) =>
       prev.map((proj) => {
         if (proj.id !== currentProject.id) return proj;
-        const updatedTakes = proj.takes.map((t, idx) =>
-          idx === takeIndex ? { ...t, veoVideoUrl } : t
-        );
+        const updatedTakes = proj.takes.map((t, idx) => {
+          if (idx !== takeIndex) return t;
+          if (t.veoVideoUrl && t.veoVideoUrl !== veoVideoUrl) {
+            revokeObjectUrlSafe(t.veoVideoUrl);
+          }
+          return { ...t, veoVideoUrl };
+        });
         return { ...proj, takes: updatedTakes };
       })
     );
@@ -488,16 +526,21 @@ export default function App() {
     postProduction?: PostProductionConfig
   ) => {
     setProjects((prev) =>
-      prev.map((proj) =>
-        proj.id === currentProject.id
-          ? {
-              ...proj,
-              compiledVideoUrl,
-              postProduction: postProduction || proj.postProduction,
-              status_revisao: "Vídeo Editado · Pronto p/ Postar",
-            }
-          : proj
-      )
+      prev.map((proj) => {
+        if (proj.id !== currentProject.id) return proj;
+        if (
+          proj.compiledVideoUrl &&
+          proj.compiledVideoUrl !== compiledVideoUrl
+        ) {
+          revokeObjectUrlSafe(proj.compiledVideoUrl);
+        }
+        return {
+          ...proj,
+          compiledVideoUrl,
+          postProduction: postProduction || proj.postProduction,
+          status_revisao: "Vídeo Editado · Pronto p/ Postar",
+        };
+      })
     );
   };
 
@@ -566,6 +609,7 @@ export default function App() {
           isThumbnail: true,
           coverTitlePtbr: projToRender.thumbnail.titulo_capa_ptbr,
           tema: projToRender.tema,
+          animationStyle: estiloVisual,
         }),
       });
       const result = await parseApiJsonResponse(response);
@@ -716,8 +760,26 @@ export default function App() {
       setCreditAlertMsg(null);
       const ref = result.reference;
       setYoutubeRefAnalysis(ref);
-      if (!temaInput.trim() && ref.tema_sugerido_ptbr) {
+      const detectedProp: "9:16" | "16:9" =
+        ref.proporcao_sugerida === "9:16" || ref.isShorts ? "9:16" : "16:9";
+      setYtCustomProporcao(detectedProp);
+      setYtCustomTakesCount(
+        Number(ref.takes_sugeridos) >= 3
+          ? Number(ref.takes_sugeridos)
+          : detectedProp === "9:16"
+          ? 6
+          : 12
+      );
+      setYtAdaptationNotes(
+        ref.resumo_adaptacao_historia_ptbr || ref.formula_viral_resumo || ""
+      );
+      if (ref.tema_sugerido_ptbr) {
         setTemaInput(ref.tema_sugerido_ptbr);
+      }
+      if (detectedProp === "9:16" && selectedModelo <= 3) {
+        setSelectedModelo((ref.modelo_sugerido === 5 ? 5 : 4) as ModelNumber);
+      } else if (detectedProp === "16:9" && (selectedModelo === 4 || selectedModelo === 5)) {
+        setSelectedModelo(1);
       }
       if (
         ref.estilo_narracao_sugerido &&
@@ -764,10 +826,16 @@ export default function App() {
           tema: cleanTema,
           modelo: selectedModelo,
           estiloNarracao,
+          estiloVisual,
           modoVoz: modoVozModelo1,
           opcaoModelo5,
           youtubeReferenceUrl: cleanYtUrl || undefined,
           youtubeReferenceAnalysis: cleanYtUrl ? youtubeRefAnalysis : undefined,
+          youtubeCustomProporcao: cleanYtUrl ? ytCustomProporcao : undefined,
+          youtubeCustomTakesCount: cleanYtUrl ? ytCustomTakesCount : undefined,
+          youtubeAdaptationNotes: cleanYtUrl
+            ? ytAdaptationNotes.trim()
+            : undefined,
           customModelConfig: activeCfg,
         }),
       });
@@ -809,6 +877,7 @@ export default function App() {
               isThumbnail: true,
               coverTitlePtbr: d.thumbnail.titulo_capa_ptbr,
               tema: resolvedTema,
+              animationStyle: estiloVisual,
             }),
           });
           const thumbJson = await parseApiJsonResponse(thumbResp);
@@ -1633,7 +1702,7 @@ export default function App() {
 
             <form onSubmit={handleGenerateProduction} className="space-y-4">
               <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
-                <div className="md:col-span-6">
+                <div className="md:col-span-4">
                   <label className="block text-xs font-medium text-slate-300 mb-1.5">
                     Tema da História (em PT-BR):
                   </label>
@@ -1646,9 +1715,9 @@ export default function App() {
                   />
                 </div>
 
-                <div className="md:col-span-6">
+                <div className="md:col-span-4">
                   <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                    Tipo de Narração / Estilo de Fala (Para Qualquer Modelo):
+                    Tipo de Narração / Estilo de Fala:
                   </label>
                   <select
                     value={estiloNarracao}
@@ -1685,6 +1754,31 @@ export default function App() {
                               "lip_sync_1a_pessoa"
                             : estiloNarracao)
                       )?.description
+                    }
+                  </p>
+                </div>
+
+                <div className="md:col-span-4">
+                  <label className="block text-xs font-medium text-amber-300 mb-1.5">
+                    Estilo Visual Infantil (Pixar, Cocomelon, 2D...):
+                  </label>
+                  <select
+                    value={estiloVisual}
+                    onChange={(e) =>
+                      setEstiloVisual(e.target.value as AnimationVisualStyle)
+                    }
+                    className="w-full px-3.5 py-2.5 text-sm bg-slate-950/90 border border-amber-400/35 rounded-xl text-slate-100 focus:outline-none focus:border-amber-400/80 focus:ring-2 focus:ring-amber-400/20 transition-all duration-150"
+                  >
+                    {VISUAL_STYLE_OPTIONS.map((vOpt) => (
+                      <option key={vOpt.id} value={vOpt.id}>
+                        {vOpt.label}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="text-[11px] text-slate-400 mt-1 leading-snug">
+                    {
+                      VISUAL_STYLE_OPTIONS.find((v) => v.id === estiloVisual)
+                        ?.description
                     }
                   </p>
                 </div>
@@ -1756,55 +1850,131 @@ export default function App() {
                 </div>
 
                 {youtubeRefAnalysis && (
-                  <div className="p-3 rounded-xl bg-slate-900/95 border border-emerald-500/35 flex flex-col sm:flex-row items-start gap-3 text-xs">
-                    {youtubeRefAnalysis.thumbnailUrl && (
-                      <img
-                        src={youtubeRefAnalysis.thumbnailUrl}
-                        alt={youtubeRefAnalysis.title}
-                        className="w-28 h-16 object-cover rounded-lg border border-white/[0.1] shrink-0"
-                      />
-                    )}
-                    <div className="flex-1 min-w-0 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-mono text-[10px] font-bold">
-                          ✓ FÓRMULA DO VÍDEO DETECTADA
-                        </span>
-                        <span className="text-[11px] text-slate-400 truncate">
-                          Canal: {youtubeRefAnalysis.authorName}
-                        </span>
+                  <div className="p-3.5 rounded-xl bg-slate-900/95 border border-emerald-500/40 space-y-3 text-xs">
+                    <div className="flex flex-col sm:flex-row items-start gap-3">
+                      {youtubeRefAnalysis.thumbnailUrl && (
+                        <img
+                          src={youtubeRefAnalysis.thumbnailUrl}
+                          alt={youtubeRefAnalysis.title}
+                          className="w-28 h-16 object-cover rounded-lg border border-white/[0.1] shrink-0"
+                        />
+                      )}
+                      <div className="flex-1 min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-mono text-[10px] font-bold">
+                            ✓ VÍDEO MODELO ATIVO
+                          </span>
+                          <span className="px-2 py-0.5 rounded bg-amber-400/15 text-amber-300 font-mono text-[10px] font-bold">
+                            {ytCustomProporcao === "9:16"
+                              ? "📱 SHORT VERTICAL (9:16)"
+                              : "📺 LONGO HORIZONTAL (16:9)"}{" "}
+                            · {ytCustomTakesCount} TAKES (
+                            {ytCustomTakesCount * 8}s)
+                          </span>
+                          <span className="text-[11px] text-slate-400 truncate">
+                            Canal: {youtubeRefAnalysis.authorName}
+                          </span>
+                        </div>
+                        <p className="font-bold text-slate-100 truncate">
+                          Ref: {youtubeRefAnalysis.title}
+                        </p>
+                        <p className="text-[11px] text-slate-300 leading-relaxed">
+                          {youtubeRefAnalysis.formula_viral_resumo}
+                        </p>
                       </div>
-                      <p className="font-bold text-slate-100 truncate">
-                        Ref: {youtubeRefAnalysis.title}
-                      </p>
-                      <p className="text-[11px] text-slate-300 leading-relaxed">
-                        {youtubeRefAnalysis.formula_viral_resumo}
-                      </p>
-                      <div className="flex flex-wrap items-center gap-2 pt-1">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setTemaInput(youtubeRefAnalysis.tema_sugerido_ptbr)
-                          }
-                          className="px-2.5 py-1 rounded-lg bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/40 text-amber-300 text-[11px] font-medium cursor-pointer"
-                        >
-                          Usar Tema Sugerido: “
-                          {youtubeRefAnalysis.tema_sugerido_ptbr}”
-                        </button>
-                        {youtubeRefAnalysis.modelo_sugerido >= 1 &&
-                          youtubeRefAnalysis.modelo_sugerido <= 5 && (
+                    </div>
+
+                    {/* Direct Controls to Customize Aspect Ratio, Takes Count & Story Adaptation */}
+                    <div className="pt-2.5 border-t border-white/[0.08] grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
+                      <div className="md:col-span-5 space-y-2">
+                        <div>
+                          <span className="block text-[11px] text-slate-400 font-medium mb-1">
+                            Formato do Vídeo (Ajustar se desejar):
+                          </span>
+                          <div className="flex items-center gap-1.5">
                             <button
                               type="button"
-                              onClick={() =>
-                                setSelectedModelo(
-                                  youtubeRefAnalysis.modelo_sugerido as ModelNumber
-                                )
-                              }
-                              className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-white/[0.1] text-slate-200 text-[11px] font-mono cursor-pointer"
+                              onClick={() => {
+                                setYtCustomProporcao("9:16");
+                                if (ytCustomTakesCount > 8) {
+                                  setYtCustomTakesCount(6);
+                                }
+                              }}
+                              className={`flex-1 px-2.5 py-1.5 rounded-lg font-mono text-[11px] border transition-colors cursor-pointer ${
+                                ytCustomProporcao === "9:16"
+                                  ? "bg-amber-400 text-slate-950 border-amber-400 font-bold"
+                                  : "bg-slate-950 text-slate-300 border-white/[0.1] hover:border-white/[0.2]"
+                              }`}
                             >
-                              Aplicar Modelo {youtubeRefAnalysis.modelo_sugerido}{" "}
-                              ({youtubeRefAnalysis.proporcao_sugerida})
+                              📱 Short 9:16
                             </button>
-                          )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setYtCustomProporcao("16:9");
+                                if (ytCustomTakesCount < 8) {
+                                  setYtCustomTakesCount(12);
+                                }
+                              }}
+                              className={`flex-1 px-2.5 py-1.5 rounded-lg font-mono text-[11px] border transition-colors cursor-pointer ${
+                                ytCustomProporcao === "16:9"
+                                  ? "bg-amber-400 text-slate-950 border-amber-400 font-bold"
+                                  : "bg-slate-950 text-slate-300 border-white/[0.1] hover:border-white/[0.2]"
+                              }`}
+                            >
+                              📺 Longo 16:9
+                            </button>
+                          </div>
+                        </div>
+
+                        <div>
+                          <span className="block text-[11px] text-slate-400 font-medium mb-1">
+                            Duração ({ytCustomTakesCount} Takes ={" "}
+                            {ytCustomTakesCount * 8}s):
+                          </span>
+                          <div className="flex flex-wrap gap-1">
+                            {[5, 6, 8, 12, 15].map((tCount) => (
+                              <button
+                                key={tCount}
+                                type="button"
+                                onClick={() => setYtCustomTakesCount(tCount)}
+                                className={`px-2 py-1 rounded-lg font-mono text-[10px] border transition-colors cursor-pointer ${
+                                  ytCustomTakesCount === tCount
+                                    ? "bg-emerald-400 text-slate-950 border-emerald-400 font-bold"
+                                    : "bg-slate-950 text-slate-400 border-white/[0.08] hover:text-white"
+                                }`}
+                              >
+                                {tCount}t ({tCount * 8}s)
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="md:col-span-7 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="text-[11px] text-slate-300 font-medium">
+                            Adaptação da História (O que a IA vai criar baseado neste vídeo):
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setTemaInput(
+                                youtubeRefAnalysis.tema_sugerido_ptbr
+                              )
+                            }
+                            className="text-[10px] text-amber-400 hover:text-amber-300 font-medium cursor-pointer"
+                          >
+                            Restaurar Tema Sugerido
+                          </button>
+                        </div>
+                        <textarea
+                          rows={2}
+                          value={ytAdaptationNotes}
+                          onChange={(e) => setYtAdaptationNotes(e.target.value)}
+                          placeholder="Descreva como quer adaptar a história deste vídeo (ou mantenha o resumo sugerido pela IA)..."
+                          className="w-full p-2 text-[11px] bg-slate-950/90 border border-white/[0.1] rounded-lg text-slate-100 focus:outline-none focus:border-amber-400/80 leading-relaxed"
+                        />
                       </div>
                     </div>
                   </div>
@@ -1832,7 +2002,11 @@ export default function App() {
                     <>
                       <Sparkles className="w-4 h-4" />
                       <span>
-                        Criar Roteiro & História (Modelo {selectedModelo})
+                        {youtubeReferenceUrl.trim()
+                          ? `Criar Roteiro Baseado no Vídeo (${ytCustomProporcao} · ${
+                              ytCustomTakesCount * 8
+                            }s)`
+                          : `Criar Roteiro & História (Modelo ${selectedModelo})`}
                       </span>
                     </>
                   )}
@@ -1998,6 +2172,7 @@ export default function App() {
                       setCreditAlertMsg(msg);
                       if (msg) setShowCreditAlertBanner(true);
                     }}
+                    animationStyle={estiloVisual}
                   />
 
                   <div className="bg-slate-900/80 backdrop-blur-md border border-white/[0.08] rounded-2xl overflow-hidden shadow-xl">

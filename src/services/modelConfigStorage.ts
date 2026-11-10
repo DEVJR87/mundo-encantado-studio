@@ -58,12 +58,84 @@ export const SPEECH_STYLE_OPTIONS: Array<{
   },
 ];
 
+export type AnimationVisualStyle =
+  | "disney_pixar_3d"
+  | "cocomelon_nursery_3d"
+  | "bluey_2d_cartoon"
+  | "watercolor_storybook"
+  | "claymation_stopmotion"
+  | "superbook_anime_2d";
+
+export const VISUAL_STYLE_OPTIONS: Array<{
+  id: AnimationVisualStyle;
+  label: string;
+  shortLabel: string;
+  description: string;
+  promptEnPrefix: string;
+}> = [
+  {
+    id: "disney_pixar_3d",
+    label: "🎬 Disney / Pixar 3D Cinematográfico (Padrão Oficial)",
+    shortLabel: "🎬 Disney / Pixar 3D",
+    description:
+      "Estilo 3D Disney/Pixar cinematográfico com iluminação dourada volumétrica, texturas ricas e expressões emocionantes.",
+    promptEnPrefix:
+      "3D Pixar/Disney feature animation style, warm volumetric cinematic lighting, rich subsurface scattering skin textures, expressive big eyes",
+  },
+  {
+    id: "cocomelon_nursery_3d",
+    label: "🍉 Estilo Cocomelon / Little Baby Bum (3D Infantil Colorido)",
+    shortLabel: "🍉 Cocomelon / Nursery 3D",
+    description:
+      "Personagens 3D fofos de primeira infância com cabeças e olhos grandes e brilhantes, cores primárias super vibrantes e cenários limpos.",
+    promptEnPrefix:
+      "Cocomelon and Little Baby Bum 3D preschool nursery rhyme animation style, cute chubby toddler proportions, oversized glossy round eyes, ultra-bright saturated primary colors, soft cheerful studio lighting",
+  },
+  {
+    id: "bluey_2d_cartoon",
+    label: "🎨 Desenho 2D TV Infantil (Estilo Bluey / Peppa)",
+    shortLabel: "🎨 Desenho 2D Infantil",
+    description:
+      "Animação 2D flat moderna de TV infantil, contornos suaves, formas geométricas amigáveis e paleta acolhedora.",
+    promptEnPrefix:
+      "Modern charming 2D children's TV cartoon illustration style inspired by Bluey, clean friendly vector shapes, soft pastel and warm vibrant colors, expressive 2D character animation",
+  },
+  {
+    id: "watercolor_storybook",
+    label: "📖 Livro de Histórias Aquarela Mágica (Storybook)",
+    shortLabel: "📖 Aquarela Storybook",
+    description:
+      "Ilustração encantada pintada à mão em aquarela e guache com brilhos dourados, estilo livro clássico de contos de fadas.",
+    promptEnPrefix:
+      "Enchanted children's storybook watercolor and gouache illustration style, hand-painted soft brush textures, warm golden fairy-tale glow, gentle expressive characters",
+  },
+  {
+    id: "claymation_stopmotion",
+    label: "🧶 Massinha 3D / Stop-Motion (Estilo Claymation)",
+    shortLabel: "🧶 Massinha Stop-Motion",
+    description:
+      "Visual artesanal tátil de bonecos modelados em massinha/plasticina e feltro em cenários em miniatura.",
+    promptEnPrefix:
+      "Charming Aardman-inspired 3D claymation stop-motion animation style, handcrafted soft plasticine clay and felt textures, miniature diorama set lighting, adorable tactile characters",
+  },
+  {
+    id: "superbook_anime_2d",
+    label: "✨ Anime Bíblico Infantil (Estilo Superbook 2D)",
+    shortLabel: "✨ Superbook / Anime 2D",
+    description:
+      "Animação 2D dinâmica e brilhante de aventura bíblica com luzes celestiais épicas e expressões vibrantes.",
+    promptEnPrefix:
+      "Superbook-inspired vibrant 2D Christian adventure animation style, crisp cel-shaded linework, glowing celestial light effects, expressive heroic children's anime aesthetics",
+  },
+];
+
 export interface CustomModelConfig {
   id: ModelNumber;
   nome: string;
   takesCount: number; // Each take is 8 seconds (e.g., 5 takes = 40s, 6 takes = 48s)
   proporcao: AspectRatioType;
   estiloFala: ModelSpeechStyle;
+  estiloVisual?: AnimationVisualStyle;
   conceitoInstrucao: string;
   gemCompetencia: string;
   isCustomized?: boolean;
@@ -267,6 +339,11 @@ export function loadCustomModelsConfig(): Record<
         )
           ? item.estiloFala
           : base?.estiloFala || "lip_sync_1a_pessoa";
+        const validVisualStyles = VISUAL_STYLE_OPTIONS.map((v) => v.id);
+        const safeEstiloVisual: AnimationVisualStyle =
+          validVisualStyles.includes(item.estiloVisual)
+            ? item.estiloVisual
+            : base?.estiloVisual || "disney_pixar_3d";
         const safeNome =
           String(item.nome || "").trim() ||
           base?.nome ||
@@ -295,6 +372,7 @@ export function loadCustomModelsConfig(): Record<
           takesCount: safeTakes,
           proporcao: safeProporcao,
           estiloFala: safeEstilo,
+          estiloVisual: safeEstiloVisual,
           conceitoInstrucao: safeConceito,
           gemCompetencia: safeGem,
           isCustomCreated: id > 5 ? true : Boolean(item.isCustomCreated),

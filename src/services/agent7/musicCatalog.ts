@@ -1,4 +1,5 @@
 import { MusicMoodType, PostProductionConfig } from "../../data/initialProjects";
+import { resolveRealSoundtrackAudioBuffer } from "./realMusicStudioEngine";
 
 export interface MusicThemeDefinition {
   id: string;
@@ -16,21 +17,27 @@ export const MUSIC_MOOD_OPTIONS: Array<{
   id: MusicMoodType;
   label: string;
 }> = [
-  { id: "auto_smart", label: "🎵 Automática por História (14 Trilhas)" },
-  { id: "celestial_harp", label: "✨ Harpa Celestial & Caixinha de Música" },
-  { id: "joyful_adventure", label: "🌈 Aventura Alegre Infantil" },
-  { id: "miracle_strings", label: "🙏 Cordas Celestiais de Milagre" },
+  { id: "auto_smart", label: "🎻 Automática · Música Acústica & Orquestra Real (Por História)" },
+  { id: "custom_uploaded_mp3", label: "🎵 Minha Música Real Enviada (.MP3 / .WAV · € 0,00)" },
+  { id: "real_orchestra_mp3", label: "🎻 Orquestra Sinfónica Pixar & Cordas de Cinema (Real)" },
+  { id: "real_piano_mp3", label: "🎹 Piano de Cauda Acústico & Violoncelo Suave (Real)" },
+  { id: "real_guitar_mp3", label: "🎸 Violão Acústico de Nylon & Harpa de Concerto (Real)" },
+  { id: "real_lullaby_mp3", label: "🌙 Canção de Ninar em Piano & Harpa Acústica (Real)" },
+  { id: "real_adventure_mp3", label: "🌈 Aventura Infantil Orquestral Alegre (Real)" },
+  { id: "celestial_harp", label: "✨ Harpa de Concerto & Cordas Celestiais" },
+  { id: "joyful_adventure", label: "🌈 Aventura Alegre Infantil (Acústica)" },
+  { id: "miracle_strings", label: "🙏 Cordas Sinfónicas de Milagre" },
   { id: "heroic_victory", label: "⚔️ Vitória Heroica (Davi / Sansão / Josué)" },
-  { id: "shepherd_flute", label: "🌿 Flauta Pastoril do Campo" },
-  { id: "water_wonder", label: "🌊 Ondas Mágicas & Milagres no Mar" },
-  { id: "gentle_lullaby", label: "🌙 Canção de Ninar & Oração Suave" },
-  { id: "jericho_trumpets", label: "🎺 Trombetas & Vitória de Jericó (Épico)" },
-  { id: "eden_garden", label: "🦋 Jardim do Éden & Criação (Paz)" },
-  { id: "ancient_desert", label: "🏜️ Mistério do Antigo Egito / Deserto" },
-  { id: "jesus_piano", label: "🎹 Piano Doce dos Milagres de Jesus" },
-  { id: "kids_celebration", label: "🎉 Festa & Alegria das Crianças" },
-  { id: "bethlehem_stars", label: "⭐ Noite Estrelada de Belém (Anjos)" },
-  { id: "little_hero", label: "🛡️ Coragem do Pequeno Herói" },
+  { id: "shepherd_flute", label: "🌿 Violão & Flauta Pastoril do Campo" },
+  { id: "water_wonder", label: "🌊 Piano & Harpa · Milagres no Mar" },
+  { id: "gentle_lullaby", label: "🌙 Oração Suave & Piano de Ninar" },
+  { id: "jericho_trumpets", label: "🎺 Orquestra Épica & Vitória de Jericó" },
+  { id: "eden_garden", label: "🦋 Jardim do Éden (Violão & Cordas de Paz)" },
+  { id: "ancient_desert", label: "🏜️ Cordas do Antigo Egito / Deserto" },
+  { id: "jesus_piano", label: "🎹 Piano de Cauda dos Milagres de Jesus" },
+  { id: "kids_celebration", label: "🎉 Festa Acústica & Alegria das Crianças" },
+  { id: "bethlehem_stars", label: "⭐ Noite Estrelada de Belém (Harpa & Cordas)" },
+  { id: "little_hero", label: "🛡️ Coragem do Pequeno Herói (Orquestra)" },
   { id: "none", label: "🔇 Sem Música de Fundo" },
 ];
 
@@ -250,6 +257,11 @@ export function resolveMusicThemeForProject(
   variationSeed = 1
 ): MusicThemeDefinition | null {
   if (mood === "none") return null;
+  if (mood === "real_orchestra_mp3") return MUSIC_THEMES_POOL.miracle_strings;
+  if (mood === "real_piano_mp3") return MUSIC_THEMES_POOL.jesus_piano;
+  if (mood === "real_guitar_mp3") return MUSIC_THEMES_POOL.celestial_harp;
+  if (mood === "real_lullaby_mp3") return MUSIC_THEMES_POOL.gentle_lullaby;
+  if (mood === "real_adventure_mp3") return MUSIC_THEMES_POOL.joyful_adventure;
   if (mood && mood !== "auto_smart" && MUSIC_THEMES_POOL[mood]) {
     return MUSIC_THEMES_POOL[mood];
   }
@@ -325,146 +337,75 @@ export function resolveMusicThemeForProject(
   return allThemes[seed % allThemes.length];
 }
 
-export function triggerPolyphonicMusicStep(
-  audioCtx: AudioContext,
-  destNode: AudioNode,
-  theme: MusicThemeDefinition,
-  stepIndex: number,
-  gainMultiplier = 1.0
-): void {
-  try {
-    const now = audioCtx.currentTime;
-    const freq = theme.notes[stepIndex % theme.notes.length];
-    const dur = theme.noteDurationSec;
-    const effectiveGain = Math.max(0.01, theme.gainLevel * gainMultiplier);
-
-    // 1. Warm Plucked/Music-Box Melody Note + Soft Octave Shimmer
-    const melOsc = audioCtx.createOscillator();
-    const shimmerOsc = audioCtx.createOscillator();
-    const melFilter = audioCtx.createBiquadFilter();
-    const melGain = audioCtx.createGain();
-
-    melOsc.type = theme.wave;
-    melOsc.frequency.setValueAtTime(freq, now);
-
-    shimmerOsc.type = "sine";
-    shimmerOsc.frequency.setValueAtTime(freq * 2, now);
-
-    melFilter.type = "lowpass";
-    melFilter.frequency.setValueAtTime(1950, now);
-
-    melGain.gain.setValueAtTime(0.0001, now);
-    melGain.gain.linearRampToValueAtTime(effectiveGain, now + 0.025);
-    melGain.gain.exponentialRampToValueAtTime(
-      effectiveGain * 0.38,
-      now + dur * 0.45
-    );
-    melGain.gain.exponentialRampToValueAtTime(0.0001, now + dur * 1.35);
-
-    const shimmerGain = audioCtx.createGain();
-    shimmerGain.gain.setValueAtTime(0.18 * gainMultiplier, now);
-
-    melOsc.connect(melFilter);
-    shimmerOsc.connect(shimmerGain);
-    shimmerGain.connect(melFilter);
-    melFilter.connect(melGain);
-    melGain.connect(destNode);
-
-    melOsc.start(now);
-    shimmerOsc.start(now);
-    melOsc.stop(now + dur * 1.4);
-    shimmerOsc.stop(now + dur * 1.4);
-
-    // 2. Strummed Warm Chord Pad + Root Bass every 4 steps
-    if (stepIndex % 4 === 0 && theme.bassNotes.length > 0) {
-      const bassIdx = Math.floor(stepIndex / 4) % theme.bassNotes.length;
-      const bassFreq = theme.bassNotes[bassIdx];
-      const chordIntervals = [1, 1.25, 1.5, 2.0];
-
-      chordIntervals.forEach((ratio, idx) => {
-        const chordOsc = audioCtx.createOscillator();
-        const chordGain = audioCtx.createGain();
-        const chordFilter = audioCtx.createBiquadFilter();
-
-        chordOsc.type = idx === 0 ? "triangle" : theme.harmonyWave;
-        chordOsc.frequency.setValueAtTime(bassFreq * ratio, now + idx * 0.03);
-
-        chordFilter.type = "lowpass";
-        chordFilter.frequency.setValueAtTime(1350, now);
-
-        const level =
-          idx === 0 ? effectiveGain * 0.72 : effectiveGain * 0.34;
-        const startAt = now + idx * 0.03;
-        const holdDur = dur * 3.2;
-
-        chordGain.gain.setValueAtTime(0.0001, startAt);
-        chordGain.gain.linearRampToValueAtTime(level, startAt + 0.06);
-        chordGain.gain.exponentialRampToValueAtTime(0.0001, startAt + holdDur);
-
-        chordOsc.connect(chordFilter);
-        chordFilter.connect(chordGain);
-        chordGain.connect(destNode);
-
-        chordOsc.start(startAt);
-        chordOsc.stop(startAt + holdDur + 0.05);
-      });
-    }
-  } catch {
-    // Ignore audio context scheduling errors gracefully
-  }
-}
-
 let activePreviewCtx: AudioContext | null = null;
 let activePreviewTimeouts: Array<ReturnType<typeof setTimeout>> = [];
+
+export function stopLiveMusicThemeSample(): void {
+  if (activePreviewTimeouts.length > 0) {
+    activePreviewTimeouts.forEach((t) => clearTimeout(t));
+    activePreviewTimeouts = [];
+  }
+  if (activePreviewCtx) {
+    activePreviewCtx.close().catch(() => {});
+    activePreviewCtx = null;
+  }
+}
 
 export function playLiveMusicThemeSample(
   projectId: string,
   tema: string,
   mood: PostProductionConfig["bgMusicMood"],
-  variationSeed = 1
+  variationSeed = 1,
+  customBgMusicUrl?: string,
+  bgMusicVolume = 1.0
 ): string | null {
   try {
-    if (activePreviewTimeouts.length > 0) {
-      activePreviewTimeouts.forEach((t) => clearTimeout(t));
-      activePreviewTimeouts = [];
-    }
-    if (activePreviewCtx) {
-      activePreviewCtx.close().catch(() => {});
-      activePreviewCtx = null;
-    }
+    stopLiveMusicThemeSample();
+    if (mood === "none") return null;
+
     const theme = resolveMusicThemeForProject(
       projectId,
       tema,
       mood,
       variationSeed
     );
-    if (!theme) return null;
 
     const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
     const ctx: AudioContext = new AudioCtx();
     activePreviewCtx = ctx;
 
-    const masterGain = ctx.createGain();
-    masterGain.gain.setValueAtTime(1.5, ctx.currentTime);
-    masterGain.connect(ctx.destination);
+    // Asynchronously decode / render the Real Acoustic Studio Soundtrack or Custom MP3/WAV
+    resolveRealSoundtrackAudioBuffer(ctx, mood, theme, customBgMusicUrl)
+      .then((buf) => {
+        if (!buf || ctx.state === "closed" || activePreviewCtx !== ctx) return;
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+        const gain = ctx.createGain();
+        const vol = Math.max(0.1, Math.min(2.0, bgMusicVolume));
+        gain.gain.setValueAtTime(0.01, ctx.currentTime);
+        gain.gain.linearRampToValueAtTime(0.65 * vol, ctx.currentTime + 0.15);
+        const playDur = Math.min(8.5, buf.duration);
+        gain.gain.setValueAtTime(
+          0.65 * vol,
+          ctx.currentTime + Math.max(0.2, playDur - 0.6)
+        );
+        gain.gain.linearRampToValueAtTime(0.001, ctx.currentTime + playDur);
 
-    const stepMs = Math.max(210, theme.frameStep * 25);
-    for (let s = 0; s < 12; s++) {
-      const tid = setTimeout(() => {
-        if (ctx.state === "closed") return;
-        triggerPolyphonicMusicStep(ctx, masterGain, theme, s);
-      }, s * stepMs);
-      activePreviewTimeouts.push(tid);
-    }
+        src.connect(gain);
+        gain.connect(ctx.destination);
+        src.start(0);
+        src.stop(ctx.currentTime + playDur + 0.05);
 
-    const closeTid = setTimeout(() => {
-      if (ctx.state !== "closed") {
-        ctx.close().catch(() => {});
-      }
-    }, 12 * stepMs + 900);
-    activePreviewTimeouts.push(closeTid);
+        const closeTid = setTimeout(() => {
+          if (ctx.state !== "closed") {
+            ctx.close().catch(() => {});
+          }
+        }, (playDur + 0.25) * 1000);
+        activePreviewTimeouts.push(closeTid);
+      })
+      .catch(() => {});
 
-    return theme.label;
+    return theme?.label || "Trilha Musical Real";
   } catch {
     return null;
   }
