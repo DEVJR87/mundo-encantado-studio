@@ -46,6 +46,8 @@ import {
   resolveOptimalVeoDurationSeconds,
   resolveProjectVideoBlob,
   shouldUseNativeVeoAudio,
+  STUDIO_SESSION_EXPIRED_EVENT,
+  StudioSessionExpiredDetail,
   VeoDurationMode,
 } from "../services/mediaBlobUtils";
 import {
@@ -86,6 +88,46 @@ import {
 
 export type CreditSmartMode = "veo_full" | "smart_hybrid" | "storyboard_3d";
 
+export interface ProductionGuardState {
+  isBusy: boolean;
+  busyLabel: string | null;
+  hasInMemoryCompiledBlob: boolean;
+}
+
+// Builds a lean JSON payload for /api/youstory/ai-edit with ONLY the narrative & config fields used by server.ts (stripping multi-MB Base64 media blobs so Vercel's 4.5 MB limit is never exceeded)
+export function buildLeanAiEditProjectPayload(
+  project: YouStoryProduction,
+  activePostConfig?: PostProductionConfig
+) {
+  const sourcePost =
+    activePostConfig || project.postProduction || DEFAULT_POST_PRODUCTION;
+  const { customBgMusicUrl: _omitCustomMusicBlob, ...leanPostProduction } =
+    sourcePost;
+
+  return {
+    id: project.id,
+    tema: project.tema,
+    titulo_interno: project.titulo_interno,
+    modelo: project.modelo,
+    proporcao: project.proporcao,
+    modo_voz_escolhido: project.modo_voz_escolhido,
+    postProduction: leanPostProduction,
+    personagens: (project.personagens || []).map((p) => ({
+      nome: p.nome,
+      prompt_fisico_en: p.prompt_fisico_en,
+      perfil_voz_ptbr: p.perfil_voz_ptbr,
+    })),
+    takes: (project.takes || []).map((t) => ({
+      numero_take: t.numero_take,
+      duracao_segundos: t.duracao_segundos,
+      personagem_voz: t.personagem_voz,
+      tipo_audio: t.tipo_audio,
+      prompt_veo_en: t.prompt_veo_en,
+      fala_ptbr: t.fala_ptbr,
+    })),
+  };
+}
+
 interface VideoPreviewPlayerProps {
   project: YouStoryProduction;
   activeTakeIndex: number;
@@ -120,6 +162,7 @@ interface VideoPreviewPlayerProps {
   autoSendDiscord?: boolean;
   onChangeDiscordWebhookUrl?: (url: string) => void;
   onCreditAlert?: (msg: string | null) => void;
+  onProductionGuardStateChange?: (state: ProductionGuardState) => void;
   animationStyle?: string;
 }
 
@@ -148,6 +191,7 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
   autoSendDiscord = false,
   onChangeDiscordWebhookUrl,
   onCreditAlert,
+  onProductionGuardStateChange,
   animationStyle = "disney_pixar_3d",
 }) => {
   const [isPlaying, setIsPlaying] = useState(false);
@@ -206,6 +250,11 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
   const startTimeRef = useRef<number>(0);
   const isAssemblingWebmRef = useRef<boolean>(false);
   const creditDepletedAbortRef = useRef<boolean>(false);
+  const sessionAuthAbortRef = useRef<boolean>(false);
+  const [resumeAfterAuthPending, setResumeAfterAuthPending] = useState<{
+    mode: CreditSmartMode;
+    interruptedTake: number;
+  } | null>(null);
   const assemblyOverlayTextRef = useRef<HTMLSpanElement | null>(null);
   const assemblyBottomTextRef = useRef<HTMLSpanElement | null>(null);
   const assemblyBottomPctRef = useRef<HTMLSpanElement | null>(null);
@@ -443,6 +492,108 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
     }
   };
 
+  const checkResponseForStudioAuthFailure = (
+    status: number,
+    result: any,
+    endpointUrl = "/api/youstory/"
+  ): boolean => {
+    const code = String(result?.code || "");
+    const isShieldAuthOrConfigError =
+      status === 401 ||
+      code === "STUDIO_AUTH_REQUIRED" ||
+      code === "STUDIO_SHIELD_MISCONFIGURED" ||
+      code === "STUDIO_ORIGIN_FORBIDDEN" ||
+      code === "STUDIO_ORIGIN_REQUIRED" ||
+      (status === 403 && code.startsWith("STUDIO_")) ||
+      (status === 503 && code === "STUDIO_SHIELD_MISCONFIGURED");
+
+    if (!isShieldAuthOrConfigError) {
+      return false;
+    }
+
+    sessionAuthAbortRef.current = true;
+    // If 403 Origin error occurred (not already broadcast by parseApiJsonResponse), notify App if session needs re-verification
+    if (status === 403 && typeof window !== "undefined") {
+      try {
+        window.dispatchEvent(
+          new CustomEvent<StudioSessionExpiredDetail>(
+            STUDIO_SESSION_EXPIRED_EVENT,
+            {
+              detail: {
+                status,
+                url: endpointUrl,
+                code,
+                message:
+                  result?.error ||
+                  "Pedido bloqueado pela proteção de origem do Studio Shield.",
+              },
+            }
+          )
+        );
+      } catch {}
+    }
+    return true;
+  };
+
+  useEffect(() => {
+    const onSessionExpired = () => {
+      sessionAuthAbortRef.current = true;
+    };
+    window.addEventListener(STUDIO_SESSION_EXPIRED_EVENT, onSessionExpired);
+    return () => {
+      window.removeEventListener(
+        STUDIO_SESSION_EXPIRED_EVENT,
+        onSessionExpired
+      );
+    };
+  }, []);
+
+  useEffect(() => {
+    setResumeAfterAuthPending(null);
+  }, [project.id]);
+
+  useEffect(() => {
+    if (!onProductionGuardStateChange) return;
+    let busyLabel: string | null = null;
+    if (isAssemblingWebm) {
+      busyLabel = "Compilação de vídeo .WebM (Agente 7) em andamento";
+    } else if (buildingFullMedia) {
+      busyLabel = "Produção em lote de takes e locuções em andamento";
+    } else if (isUploadingYouTube) {
+      busyLabel = "Publicação de vídeo no YouTube em andamento";
+    } else if (isSendingDiscord) {
+      busyLabel = "Envio de vídeo para o Discord em andamento";
+    } else if (isAiEditing) {
+      busyLabel = "Edição inteligente (Agente 7 IA) em andamento";
+    } else if (
+      synthesizingTake !== null ||
+      renderingImageTake !== null ||
+      renderingVeoTake !== null
+    ) {
+      busyLabel = "Renderização individual de take em andamento";
+    }
+
+    onProductionGuardStateChange({
+      isBusy: busyLabel !== null,
+      busyLabel,
+      hasInMemoryCompiledBlob:
+        Boolean(assembledVideoBlob) ||
+        Boolean(project.compiledVideoUrl?.startsWith("blob:")),
+    });
+  }, [
+    onProductionGuardStateChange,
+    isAssemblingWebm,
+    buildingFullMedia,
+    isUploadingYouTube,
+    isSendingDiscord,
+    isAiEditing,
+    synthesizingTake,
+    renderingImageTake,
+    renderingVeoTake,
+    assembledVideoBlob,
+    project.compiledVideoUrl,
+  ]);
+
   const checkResponseForCreditDepletion = (
     status: number,
     result: any
@@ -540,6 +691,9 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
   useEffect(() => {
     setShowRenderConfirm(false);
     setAssembledVideoBlob(null);
+  }, [project.id]);
+
+  useEffect(() => {
     if (project.postProduction) {
       setPostConfig({
         ...DEFAULT_POST_PRODUCTION,
@@ -848,7 +1002,9 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
 
       const result = await parseApiJsonResponse(response);
       if (!response.ok || !result.audioDataUrl) {
-        checkResponseForCreditDepletion(response.status, result);
+        if (!checkResponseForStudioAuthFailure(response.status, result, response.url)) {
+          checkResponseForCreditDepletion(response.status, result);
+        }
         throw new Error(result.error || "Erro ao sintetizar voz PT-BR.");
       }
 
@@ -890,7 +1046,9 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
 
       const result = await parseApiJsonResponse(response);
       if (!response.ok || !result.imageUrl) {
-        checkResponseForCreditDepletion(response.status, result);
+        if (!checkResponseForStudioAuthFailure(response.status, result, response.url)) {
+          checkResponseForCreditDepletion(response.status, result);
+        }
         throw new Error(result.error || "Erro ao renderizar cena 3D.");
       }
 
@@ -941,7 +1099,9 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
 
       const result = await parseApiJsonResponse(response);
       if (!response.ok || !result.videoDataUrl) {
-        checkResponseForCreditDepletion(response.status, result);
+        if (!checkResponseForStudioAuthFailure(response.status, result, response.url)) {
+          checkResponseForCreditDepletion(response.status, result);
+        }
         throw new Error(
           result.error ||
             "Não foi possível renderizar o clipe em movimento Veo neste momento."
@@ -969,6 +1129,8 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
     if (buildingFullMedia) return;
     const activeMode = overrideMode || creditMode;
     creditDepletedAbortRef.current = false;
+    sessionAuthAbortRef.current = false;
+    setResumeAfterAuthPending(null);
     setBuildingFullMedia(true);
     setStatusError(null);
     setIsPlaying(false);
@@ -980,7 +1142,20 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
 
       const total = project.takes.length;
 
+      const abortBatchOnSessionExpiry = (takeOneBased: number): never => {
+        setResumeAfterAuthPending({
+          mode: activeMode,
+          interruptedTake: takeOneBased,
+        });
+        throw new Error(
+          `🔒 Produção pausada no Take 0${takeOneBased}: Sessão do estúdio expirada ou bloqueada. Os takes já gerados e o vídeo anterior permanecem intactos — reautentique-se e clique em Retomar Produção.`
+        );
+      };
+
       for (let i = 0; i < total; i++) {
+        if (sessionAuthAbortRef.current) {
+          abortBatchOnSessionExpiry(i + 1);
+        }
         const tk = project.takes[i];
 
         const isKeyTake =
@@ -1006,6 +1181,9 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
             }/${total}...`
           );
           veoUrl = await handleGenerateVeoClip(i, tk);
+          if (sessionAuthAbortRef.current) {
+            abortBatchOnSessionExpiry(i + 1);
+          }
           if (creditDepletedAbortRef.current) {
             throw new Error(
               "⚠️ Renderização pausada no Take 0" +
@@ -1020,6 +1198,9 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
             `Renderizando Cena 3D Pixar Limpa do Take 0${i + 1}/${total}...`
           );
           imgUrl = await handleGenerateTakeImage(i, tk);
+          if (sessionAuthAbortRef.current) {
+            abortBatchOnSessionExpiry(i + 1);
+          }
           if (creditDepletedAbortRef.current) {
             throw new Error(
               "⚠️ Renderização pausada no Take 0" +
@@ -1043,6 +1224,9 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
             }/${total}...`
           );
           audUrl = await handleGenerateTakeTTS(i, tk);
+          if (sessionAuthAbortRef.current) {
+            abortBatchOnSessionExpiry(i + 1);
+          }
           if (creditDepletedAbortRef.current) {
             throw new Error(
               "⚠️ Renderização pausada no Take 0" +
@@ -1077,11 +1261,20 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
             }),
           });
           const thumbJson = await parseApiJsonResponse(thumbResp);
-          if (thumbResp.ok && thumbJson?.imageUrl) {
+          if (!thumbResp.ok) {
+            checkResponseForStudioAuthFailure(
+              thumbResp.status,
+              thumbJson,
+              thumbResp.url
+            );
+          } else if (thumbJson?.imageUrl) {
             effectiveThumbUrl = thumbJson.imageUrl;
             onUpdateThumbnailUrl?.(thumbJson.imageUrl);
           }
         } catch {}
+        if (sessionAuthAbortRef.current) {
+          abortBatchOnSessionExpiry(total);
+        }
       }
 
       setBuildStepText(
@@ -1185,11 +1378,22 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
             }),
           });
           const thumbJson = await parseApiJsonResponse(thumbResp);
-          if (thumbResp.ok && thumbJson?.imageUrl) {
+          if (!thumbResp.ok) {
+            checkResponseForStudioAuthFailure(
+              thumbResp.status,
+              thumbJson,
+              thumbResp.url
+            );
+          } else if (thumbJson?.imageUrl) {
             activeThumbUrl = thumbJson.imageUrl;
             onUpdateThumbnailUrl?.(thumbJson.imageUrl);
           }
         } catch {}
+        if (sessionAuthAbortRef.current) {
+          throw new Error(
+            "🔒 Compilação pausada: Sessão do estúdio expirada ao gerar a capa. Reautentique-se para continuar sem perder recursos."
+          );
+        }
       }
 
       // Auto-heal any unrendered takes (e.g. if user only rendered Take 1 in Monitor before clicking Publish/Finish)
@@ -1207,18 +1411,31 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
             : null;
         let aUrl = takeAudioUrls?.[tIdx] ?? take.audioUrl ?? null;
 
-        if (!vUrl && !iUrl && !creditDepletedAbortRef.current) {
+        if (
+          !vUrl &&
+          !iUrl &&
+          !creditDepletedAbortRef.current &&
+          !sessionAuthAbortRef.current
+        ) {
           setBuildStepText(
             `Gerando Cena do Take 0${tIdx + 1}/${project.takes.length}...`
           );
           try {
             iUrl = await handleGenerateTakeImage(tIdx, take);
           } catch {}
+          if (sessionAuthAbortRef.current) {
+            throw new Error(
+              `🔒 Compilação pausada no Take 0${
+                tIdx + 1
+              }: Sessão do estúdio expirada. Reautentique-se para continuar.`
+            );
+          }
         }
 
         const needsTtsVoice =
           !aUrl &&
           !creditDepletedAbortRef.current &&
+          !sessionAuthAbortRef.current &&
           (!vUrl || !preferVeoNativeAudio);
         if (needsTtsVoice) {
           setBuildStepText(
@@ -1227,6 +1444,13 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
           try {
             aUrl = await handleGenerateTakeTTS(tIdx, take);
           } catch {}
+          if (sessionAuthAbortRef.current) {
+            throw new Error(
+              `🔒 Compilação pausada no Take 0${
+                tIdx + 1
+              }: Sessão do estúdio expirada. Reautentique-se para continuar.`
+            );
+          }
         }
 
         resolvedTakeVeos.push(vUrl);
@@ -1854,6 +2078,7 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
   // Dedicated Handler for Agent 7 "Aplicar Acabamento": Assembles all takes + finishing into a permanent base64 WebM video and scrolls to Review Player
   const handleApplyAgent7Finishing = async () => {
     if (isAssemblingWebm || buildingFullMedia) return;
+    sessionAuthAbortRef.current = false;
     setStatusError(null);
     setAiEditSummary(null);
     setIsPlaying(false);
@@ -1906,23 +2131,31 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
     e.preventDefault();
     if (!aiEditPrompt.trim() || isAiEditing) return;
 
+    sessionAuthAbortRef.current = false;
     setIsAiEditing(true);
     setStatusError(null);
     setAiEditSummary(null);
 
     try {
+      const leanProjectPayload = buildLeanAiEditProjectPayload(
+        project,
+        postConfig
+      );
       const response = await fetch("/api/youstory/ai-edit", {
         method: "POST",
+        credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           instruction: aiEditPrompt,
-          currentProject: project,
+          currentProject: leanProjectPayload,
         }),
       });
 
       const result = await parseApiJsonResponse(response);
       if (!response.ok || !result.success) {
-        checkResponseForCreditDepletion(response.status, result);
+        if (!checkResponseForStudioAuthFailure(response.status, result, response.url)) {
+          checkResponseForCreditDepletion(response.status, result);
+        }
         throw new Error(
           result.error || "Não foi possível aplicar a edição de IA."
         );
@@ -3028,6 +3261,23 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
               <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
               <span>{statusError}</span>
             </div>
+            {resumeAfterAuthPending &&
+              !buildingFullMedia &&
+              !isAssemblingWebm && (
+                <button
+                  type="button"
+                  data-testid="resume-interrupted-batch-btn"
+                  onClick={() =>
+                    handleBuildCompleteVideoForReview(
+                      resumeAfterAuthPending.mode
+                    )
+                  }
+                  className="px-3 py-1.5 bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold rounded-lg transition-colors cursor-pointer shrink-0"
+                >
+                  Retomar Produção (Take 0
+                  {resumeAfterAuthPending.interruptedTake})
+                </button>
+              )}
           </div>
         )}
 

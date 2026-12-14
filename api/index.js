@@ -74,11 +74,660 @@ function scheduleSavePersistentVeoCache(veoVideoCache2) {
   }, 1500);
 }
 
+// server/studioShield.ts
+import crypto from "crypto";
+var STUDIO_COOKIE_NAME_SECURE = "__Host-studio_session";
+var STUDIO_COOKIE_NAME_LOCAL = "studio_session";
+var MIN_SESSION_SECRET_LENGTH = 32;
+var MIN_SCRYPT_N = 16384;
+var MAX_SCRYPT_N = 131072;
+var MIN_SCRYPT_R = 8;
+var MAX_SCRYPT_R = 16;
+var MIN_SCRYPT_P = 1;
+var MAX_SCRYPT_P = 8;
+var MAX_SCRYPT_RAM_BYTES = 128 * 1024 * 1024;
+var MAX_PASSWORD_LENGTH = 512;
+var DEFAULT_TTL_HOURS = 12;
+var MIN_TTL_HOURS = 1;
+var MAX_TTL_HOURS = 72;
+var RATE_LIMIT_MAX_ENTRIES = 2e3;
+var PLACEHOLDER_SECRETS = /* @__PURE__ */ new Set([
+  "my_session_secret",
+  "change_me",
+  "replace_me",
+  "changeme",
+  "your_session_secret_here",
+  "studio_session_secret"
+]);
+function isPowerOfTwo(n) {
+  return Number.isInteger(n) && n > 0 && (n & n - 1) === 0;
+}
+function isValidHex(str) {
+  return str.length > 0 && str.length % 2 === 0 && /^[0-9a-f]+$/i.test(str);
+}
+function parseScryptHash(raw) {
+  if (!raw || typeof raw !== "string") return null;
+  const trimmed = raw.trim().replace(/^["']|["']$/g, "");
+  const parts = trimmed.split("$");
+  if (parts.length !== 6 || parts[0] !== "scrypt") return null;
+  const N = Number(parts[1]);
+  const r = Number(parts[2]);
+  const p = Number(parts[3]);
+  const saltHex = parts[4];
+  const hashHex = parts[5];
+  if (!isPowerOfTwo(N) || N < MIN_SCRYPT_N || N > MAX_SCRYPT_N) return null;
+  if (!Number.isInteger(r) || r < MIN_SCRYPT_R || r > MAX_SCRYPT_R) return null;
+  if (!Number.isInteger(p) || p < MIN_SCRYPT_P || p > MAX_SCRYPT_P) return null;
+  if (128 * N * r > MAX_SCRYPT_RAM_BYTES) return null;
+  if (!isValidHex(saltHex) || saltHex.length < 32 || saltHex.length > 128) {
+    return null;
+  }
+  if (!isValidHex(hashHex) || hashHex.length < 64 || hashHex.length > 128) {
+    return null;
+  }
+  return {
+    N,
+    r,
+    p,
+    salt: Buffer.from(saltHex, "hex"),
+    hash: Buffer.from(hashHex, "hex")
+  };
+}
+function getStudioShieldConfig() {
+  const ttlRaw = Number(process.env.STUDIO_SESSION_TTL_HOURS);
+  const ttlHours = Number.isFinite(ttlRaw) && ttlRaw >= MIN_TTL_HOURS && ttlRaw <= MAX_TTL_HOURS ? ttlRaw : DEFAULT_TTL_HOURS;
+  const ttlSeconds = Math.round(ttlHours * 3600);
+  const sessionVersion = String(process.env.STUDIO_SESSION_VERSION || "1").trim() || "1";
+  const parsedHash = parseScryptHash(process.env.STUDIO_ADMIN_PASSWORD_HASH);
+  if (!parsedHash) {
+    return {
+      configured: false,
+      reason: "STUDIO_ADMIN_PASSWORD_HASH ausente ou com formato scrypt inv\xE1lido.",
+      ttlSeconds,
+      sessionVersion
+    };
+  }
+  const rawSecret = String(process.env.STUDIO_SESSION_SECRET || "").trim().replace(/^["']|["']$/g, "");
+  if (rawSecret.length < MIN_SESSION_SECRET_LENGTH || PLACEHOLDER_SECRETS.has(rawSecret.toLowerCase())) {
+    return {
+      configured: false,
+      reason: "STUDIO_SESSION_SECRET ausente, placeholder ou inferior a 32 caracteres.",
+      ttlSeconds,
+      sessionVersion
+    };
+  }
+  return {
+    configured: true,
+    passwordHash: parsedHash,
+    sessionSecret: Buffer.from(rawSecret, "utf8"),
+    ttlSeconds,
+    sessionVersion
+  };
+}
+async function verifyAdminPassword(candidatePassword, parsedHash) {
+  if (typeof candidatePassword !== "string" || candidatePassword.length === 0 || candidatePassword.length > MAX_PASSWORD_LENGTH) {
+    return false;
+  }
+  const requiredRam = 128 * parsedHash.N * parsedHash.r;
+  const maxmem = Math.max(64 * 1024 * 1024, requiredRam * 2 + 1024 * 1024);
+  const derived = await new Promise((resolve, reject) => {
+    crypto.scrypt(
+      candidatePassword,
+      parsedHash.salt,
+      parsedHash.hash.length,
+      {
+        N: parsedHash.N,
+        r: parsedHash.r,
+        p: parsedHash.p,
+        maxmem
+      },
+      (err, derivedKey) => {
+        if (err) reject(err);
+        else resolve(derivedKey);
+      }
+    );
+  });
+  if (derived.length !== parsedHash.hash.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(derived, parsedHash.hash);
+}
+function configureTrustProxy(app2) {
+  if (process.env.VERCEL === "1") {
+    app2.set("trust proxy", 1);
+  } else {
+    app2.set("trust proxy", false);
+  }
+}
+function getClientIp(req) {
+  if (process.env.VERCEL === "1") {
+    const vercelFwd = req.headers["x-vercel-forwarded-for"];
+    if (typeof vercelFwd === "string" && vercelFwd.trim().length > 0) {
+      return vercelFwd.split(",")[0].trim();
+    }
+    if (req.ip) return req.ip;
+  }
+  return req.socket?.remoteAddress || req.ip || "127.0.0.1";
+}
+function isSecureCookieContext(req) {
+  if (process.env.VERCEL === "1" || process.env.NODE_ENV === "production") {
+    return true;
+  }
+  return Boolean(req.secure);
+}
+function getSessionCookieName(req) {
+  return isSecureCookieContext(req) ? STUDIO_COOKIE_NAME_SECURE : STUDIO_COOKIE_NAME_LOCAL;
+}
+function parseCookies(cookieHeader) {
+  const result = {};
+  if (!cookieHeader || typeof cookieHeader !== "string") return result;
+  const pairs = cookieHeader.split(";");
+  for (const pair of pairs) {
+    const eqIdx = pair.indexOf("=");
+    if (eqIdx <= 0) continue;
+    const key = pair.slice(0, eqIdx).trim();
+    const val = pair.slice(eqIdx + 1).trim();
+    if (!key) continue;
+    try {
+      result[key] = decodeURIComponent(val);
+    } catch {
+      result[key] = val;
+    }
+  }
+  return result;
+}
+function signPayload(payloadB64Url, secret) {
+  return crypto.createHmac("sha256", secret).update(`studio-shield.v1.${payloadB64Url}`, "utf8").digest();
+}
+function createSessionToken(config) {
+  if (!config.configured || !config.sessionSecret) {
+    throw new Error("Studio Shield n\xE3o est\xE1 configurado.");
+  }
+  const nowSec = Math.floor(Date.now() / 1e3);
+  const expSec = nowSec + config.ttlSeconds;
+  const payload = {
+    v: 1,
+    sv: config.sessionVersion,
+    iat: nowSec,
+    exp: expSec,
+    jti: crypto.randomBytes(12).toString("base64url")
+  };
+  const payloadB64Url = Buffer.from(JSON.stringify(payload), "utf8").toString(
+    "base64url"
+  );
+  const sigB64Url = signPayload(payloadB64Url, config.sessionSecret).toString(
+    "base64url"
+  );
+  return {
+    token: `${payloadB64Url}.${sigB64Url}`,
+    expiresAtMs: expSec * 1e3
+  };
+}
+function verifySessionToken(token, config) {
+  if (!config.configured || !config.sessionSecret) return null;
+  if (!token || typeof token !== "string") return null;
+  const parts = token.split(".");
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
+  const [payloadB64Url, sigB64Url] = parts;
+  let providedSig;
+  try {
+    providedSig = Buffer.from(sigB64Url, "base64url");
+  } catch {
+    return null;
+  }
+  const expectedSig = signPayload(payloadB64Url, config.sessionSecret);
+  if (providedSig.length !== expectedSig.length || !crypto.timingSafeEqual(providedSig, expectedSig)) {
+    return null;
+  }
+  try {
+    const rawJson = Buffer.from(payloadB64Url, "base64url").toString("utf8");
+    const parsed = JSON.parse(rawJson);
+    const nowSec = Math.floor(Date.now() / 1e3);
+    if (parsed?.v !== 1 || typeof parsed?.sv !== "string" || parsed.sv !== config.sessionVersion || typeof parsed?.iat !== "number" || typeof parsed?.exp !== "number" || typeof parsed?.jti !== "string") {
+      return null;
+    }
+    if (parsed.exp <= nowSec || parsed.iat > nowSec + 60) {
+      return null;
+    }
+    return {
+      version: parsed.v,
+      sessionVersion: parsed.sv,
+      iat: parsed.iat,
+      exp: parsed.exp,
+      jti: parsed.jti
+    };
+  } catch {
+    return null;
+  }
+}
+function setSessionCookie(req, res, token, ttlSeconds) {
+  const secure = isSecureCookieContext(req);
+  const cookieName = getSessionCookieName(req);
+  const directives = [
+    `${cookieName}=${encodeURIComponent(token)}`,
+    "Path=/",
+    "HttpOnly",
+    "SameSite=Lax",
+    `Max-Age=${ttlSeconds}`
+  ];
+  if (secure) {
+    directives.push("Secure");
+  }
+  res.setHeader("Set-Cookie", directives.join("; "));
+}
+function clearSessionCookie(req, res) {
+  const secure = isSecureCookieContext(req);
+  const cookieName = getSessionCookieName(req);
+  const directives = [
+    `${cookieName}=`,
+    "Path=/",
+    "HttpOnly",
+    "SameSite=Lax",
+    "Max-Age=0",
+    "Expires=Thu, 01 Jan 1970 00:00:00 GMT"
+  ];
+  if (secure) {
+    directives.push("Secure");
+  }
+  res.setHeader("Set-Cookie", directives.join("; "));
+}
+function getVerifiedSessionFromRequest(req, config) {
+  const cookies = parseCookies(req.headers.cookie);
+  const cookieName = getSessionCookieName(req);
+  const token = cookies[cookieName];
+  return verifySessionToken(token, config);
+}
+function normalizeOrigin(raw) {
+  if (!raw || typeof raw !== "string") return null;
+  const trimmed = raw.trim().replace(/^["']|["']$/g, "");
+  if (!trimmed || trimmed === "MY_APP_URL") return null;
+  const candidate = trimmed.startsWith("http://") || trimmed.startsWith("https://") ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return null;
+    }
+    return parsed.origin.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+function getAllowedOrigins() {
+  const allowed = /* @__PURE__ */ new Set();
+  const explicitList = String(process.env.STUDIO_ALLOWED_ORIGINS || "");
+  if (explicitList.trim()) {
+    for (const entry of explicitList.split(/[,;\s]+/)) {
+      const norm = normalizeOrigin(entry);
+      if (norm) allowed.add(norm);
+    }
+  }
+  const appUrlOrigin = normalizeOrigin(process.env.APP_URL);
+  if (appUrlOrigin) allowed.add(appUrlOrigin);
+  for (const vercelHost of [
+    process.env.VERCEL_PROJECT_PRODUCTION_URL,
+    process.env.VERCEL_BRANCH_URL,
+    process.env.VERCEL_URL
+  ]) {
+    const norm = normalizeOrigin(vercelHost);
+    if (norm) allowed.add(norm);
+  }
+  if (process.env.VERCEL === "1") {
+    allowed.add("https://mundo-encantado-studio.vercel.app");
+  }
+  if (process.env.VERCEL !== "1" && process.env.NODE_ENV !== "production") {
+    const port = Number(process.env.PORT) || 3e3;
+    allowed.add(`http://localhost:${port}`);
+    allowed.add(`http://127.0.0.1:${port}`);
+    allowed.add("http://localhost:3000");
+    allowed.add("http://127.0.0.1:3000");
+  }
+  return allowed;
+}
+function requireTrustedOrigin(req, res, next) {
+  const method = req.method.toUpperCase();
+  const isMutating = method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE";
+  const secFetchSite = String(req.headers["sec-fetch-site"] || "").trim().toLowerCase();
+  if (secFetchSite === "cross-site") {
+    res.status(403).json({
+      success: false,
+      code: "STUDIO_ORIGIN_FORBIDDEN",
+      error: "Pedido cross-site bloqueado pelo Studio Shield."
+    });
+    return;
+  }
+  const rawOrigin = req.headers.origin;
+  const allowedOrigins = getAllowedOrigins();
+  if (typeof rawOrigin === "string" && rawOrigin.trim().length > 0) {
+    const normalized = normalizeOrigin(rawOrigin);
+    if (!normalized || !allowedOrigins.has(normalized)) {
+      res.status(403).json({
+        success: false,
+        code: "STUDIO_ORIGIN_FORBIDDEN",
+        error: "Origem do pedido n\xE3o autorizada pelo Studio Shield."
+      });
+      return;
+    }
+    next();
+    return;
+  }
+  if (isMutating) {
+    res.status(403).json({
+      success: false,
+      code: "STUDIO_ORIGIN_REQUIRED",
+      error: "Cabe\xE7alho Origin obrigat\xF3rio e autorizado para esta opera\xE7\xE3o."
+    });
+    return;
+  }
+  const rawReferer = req.headers.referer;
+  if (typeof rawReferer === "string" && rawReferer.trim().length > 0) {
+    const refOrigin = normalizeOrigin(rawReferer);
+    if (!refOrigin || !allowedOrigins.has(refOrigin)) {
+      res.status(403).json({
+        success: false,
+        code: "STUDIO_ORIGIN_FORBIDDEN",
+        error: "Origem de refer\xEAncia n\xE3o autorizada pelo Studio Shield."
+      });
+      return;
+    }
+  }
+  next();
+}
+var InMemoryRateBucket = class {
+  constructor(maxRequests, windowMs) {
+    this.store = /* @__PURE__ */ new Map();
+    this.maxRequests = maxRequests;
+    this.windowMs = windowMs;
+  }
+  pruneExpired(now) {
+    if (this.store.size < RATE_LIMIT_MAX_ENTRIES) return;
+    for (const [k, entry] of this.store.entries()) {
+      if (entry.resetAt <= now) {
+        this.store.delete(k);
+      }
+    }
+    if (this.store.size >= RATE_LIMIT_MAX_ENTRIES) {
+      const oldestKey = this.store.keys().next().value;
+      if (oldestKey !== void 0) {
+        this.store.delete(oldestKey);
+      }
+    }
+  }
+  check(key) {
+    const now = Date.now();
+    const existing = this.store.get(key);
+    if (!existing || existing.resetAt <= now) {
+      return { allowed: true, retryAfterSeconds: 0 };
+    }
+    if (existing.count >= this.maxRequests) {
+      return {
+        allowed: false,
+        retryAfterSeconds: Math.max(
+          1,
+          Math.ceil((existing.resetAt - now) / 1e3)
+        )
+      };
+    }
+    return { allowed: true, retryAfterSeconds: 0 };
+  }
+  consume(key) {
+    const now = Date.now();
+    this.pruneExpired(now);
+    const existing = this.store.get(key);
+    if (!existing || existing.resetAt <= now) {
+      this.store.set(key, { count: 1, resetAt: now + this.windowMs });
+      return { allowed: true, retryAfterSeconds: 0 };
+    }
+    if (existing.count >= this.maxRequests) {
+      return {
+        allowed: false,
+        retryAfterSeconds: Math.max(
+          1,
+          Math.ceil((existing.resetAt - now) / 1e3)
+        )
+      };
+    }
+    existing.count += 1;
+    return { allowed: true, retryAfterSeconds: 0 };
+  }
+  reset(key) {
+    this.store.delete(key);
+  }
+};
+var loginFailureBucket = new InMemoryRateBucket(5, 15 * 60 * 1e3);
+var loginAttemptBucket = new InMemoryRateBucket(12, 15 * 60 * 1e3);
+var apiGeneralBucket = new InMemoryRateBucket(120, 60 * 1e3);
+var apiVeoBucket = new InMemoryRateBucket(20, 60 * 1e3);
+function rateLimitLoginMiddleware(req, res, next) {
+  const ip = getClientIp(req);
+  const failStatus = loginFailureBucket.check(ip);
+  if (!failStatus.allowed) {
+    res.setHeader("Retry-After", String(failStatus.retryAfterSeconds));
+    res.status(429).json({
+      success: false,
+      code: "STUDIO_RATE_LIMITED",
+      retryAfterSeconds: failStatus.retryAfterSeconds,
+      error: `Muitas tentativas de login falhadas. Aguarde ${failStatus.retryAfterSeconds}s antes de tentar novamente.`
+    });
+    return;
+  }
+  const attemptStatus = loginAttemptBucket.consume(ip);
+  if (!attemptStatus.allowed) {
+    res.setHeader("Retry-After", String(attemptStatus.retryAfterSeconds));
+    res.status(429).json({
+      success: false,
+      code: "STUDIO_RATE_LIMITED",
+      retryAfterSeconds: attemptStatus.retryAfterSeconds,
+      error: `Limite tempor\xE1rio de tentativas de login atingido. Aguarde ${attemptStatus.retryAfterSeconds}s.`
+    });
+    return;
+  }
+  next();
+}
+function recordLoginFailure(req) {
+  loginFailureBucket.consume(getClientIp(req));
+}
+function resetLoginFailures(req) {
+  loginFailureBucket.reset(getClientIp(req));
+}
+function rateLimitApiGeneral(req, res, next) {
+  const status = apiGeneralBucket.consume(getClientIp(req));
+  if (!status.allowed) {
+    res.setHeader("Retry-After", String(status.retryAfterSeconds));
+    res.status(429).json({
+      success: false,
+      code: "STUDIO_RATE_LIMITED",
+      retryAfterSeconds: status.retryAfterSeconds,
+      error: `Limite tempor\xE1rio de pedidos por minuto atingido. Aguarde ${status.retryAfterSeconds}s.`
+    });
+    return;
+  }
+  next();
+}
+function rateLimitApiVeo(req, res, next) {
+  const status = apiVeoBucket.consume(getClientIp(req));
+  if (!status.allowed) {
+    res.setHeader("Retry-After", String(status.retryAfterSeconds));
+    res.status(429).json({
+      success: false,
+      code: "STUDIO_RATE_LIMITED",
+      retryAfterSeconds: status.retryAfterSeconds,
+      error: `Limite de seguran\xE7a para gera\xE7\xE3o Veo atingido. Aguarde ${status.retryAfterSeconds}s.`
+    });
+    return;
+  }
+  next();
+}
+function studioSecurityHeaders(req, res, next) {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader("X-Frame-Options", "SAMEORIGIN");
+  if (req.path.startsWith("/api/")) {
+    res.setHeader("Cache-Control", "no-store, private");
+    res.setHeader("Pragma", "no-cache");
+    res.setHeader("Vary", "Cookie, Origin");
+  }
+  next();
+}
+function requireStudioAuth(req, res, next) {
+  const config = getStudioShieldConfig();
+  if (!config.configured) {
+    res.status(503).json({
+      success: false,
+      code: "STUDIO_SHIELD_MISCONFIGURED",
+      error: "Studio Shield n\xE3o configurado no servidor. Defina STUDIO_ADMIN_PASSWORD_HASH e STUDIO_SESSION_SECRET."
+    });
+    return;
+  }
+  const session = getVerifiedSessionFromRequest(req, config);
+  if (!session) {
+    res.status(401).json({
+      success: false,
+      code: "STUDIO_AUTH_REQUIRED",
+      error: "Sess\xE3o do est\xFAdio ausente ou expirada. Fa\xE7a login novamente para continuar."
+    });
+    return;
+  }
+  next();
+}
+function handleAuthSessionGet(req, res) {
+  const config = getStudioShieldConfig();
+  if (!config.configured) {
+    res.status(503).json({
+      authenticated: false,
+      configured: false,
+      code: "STUDIO_SHIELD_MISCONFIGURED",
+      error: "Studio Shield n\xE3o configurado no servidor. Defina STUDIO_ADMIN_PASSWORD_HASH e STUDIO_SESSION_SECRET."
+    });
+    return;
+  }
+  const session = getVerifiedSessionFromRequest(req, config);
+  if (!session) {
+    res.status(200).json({
+      authenticated: false,
+      configured: true
+    });
+    return;
+  }
+  res.status(200).json({
+    authenticated: true,
+    configured: true,
+    expiresAt: session.exp * 1e3
+  });
+}
+async function handleAuthLoginPost(req, res) {
+  const config = getStudioShieldConfig();
+  if (!config.configured || !config.passwordHash) {
+    res.status(503).json({
+      success: false,
+      authenticated: false,
+      configured: false,
+      code: "STUDIO_SHIELD_MISCONFIGURED",
+      error: "Studio Shield n\xE3o configurado no servidor. Configure STUDIO_ADMIN_PASSWORD_HASH e STUDIO_SESSION_SECRET."
+    });
+    return;
+  }
+  const password = typeof req.body?.password === "string" ? req.body.password : "";
+  if (!password) {
+    recordLoginFailure(req);
+    res.status(400).json({
+      success: false,
+      authenticated: false,
+      error: "Digite a senha de acesso do est\xFAdio."
+    });
+    return;
+  }
+  try {
+    const valid = await verifyAdminPassword(password, config.passwordHash);
+    if (!valid) {
+      recordLoginFailure(req);
+      res.status(401).json({
+        success: false,
+        authenticated: false,
+        code: "STUDIO_INVALID_CREDENTIALS",
+        error: "Senha de acesso incorreta. Verifique e tente novamente."
+      });
+      return;
+    }
+    resetLoginFailures(req);
+    const { token, expiresAtMs } = createSessionToken(config);
+    setSessionCookie(req, res, token, config.ttlSeconds);
+    res.status(200).json({
+      success: true,
+      authenticated: true,
+      configured: true,
+      expiresAt: expiresAtMs
+    });
+  } catch (err) {
+    console.error("Studio Shield login verification error:", err);
+    res.status(500).json({
+      success: false,
+      authenticated: false,
+      error: "Erro interno ao verificar credenciais."
+    });
+  }
+}
+function handleAuthLogoutPost(req, res) {
+  clearSessionCookie(req, res);
+  res.status(200).json({
+    success: true,
+    authenticated: false
+  });
+}
+function studioApiErrorHandler(err, req, res, next) {
+  if (!req.path.startsWith("/api/")) {
+    next(err);
+    return;
+  }
+  if (err?.type === "entity.too.large" || err?.status === 413) {
+    res.status(413).json({
+      success: false,
+      code: "PAYLOAD_TOO_LARGE",
+      error: "O payload enviado excede o limite de seguran\xE7a permitido para esta rota."
+    });
+    return;
+  }
+  if (err?.type === "entity.parse.failed" || err instanceof SyntaxError && err.status === 400) {
+    res.status(400).json({
+      success: false,
+      code: "INVALID_JSON",
+      error: "Corpo JSON inv\xE1lido no pedido."
+    });
+    return;
+  }
+  console.error("Studio API middleware error:", err);
+  res.status(500).json({
+    success: false,
+    error: "Erro interno no servidor da API."
+  });
+}
+
 // server.ts
 dotenv.config();
 var app = express();
-var PORT = 3e3;
-app.use(express.json({ limit: "50mb" }));
+var PORT = Number(process.env.PORT) || 3e3;
+app.disable("x-powered-by");
+configureTrustProxy(app);
+app.use(studioSecurityHeaders);
+app.get("/api/auth/session", handleAuthSessionGet);
+app.post(
+  "/api/auth/login",
+  requireTrustedOrigin,
+  rateLimitLoginMiddleware,
+  express.json({ limit: "4kb" }),
+  handleAuthLoginPost
+);
+app.post("/api/auth/logout", requireTrustedOrigin, handleAuthLogoutPost);
+app.use(
+  "/api/youstory",
+  requireTrustedOrigin,
+  requireStudioAuth,
+  rateLimitApiGeneral
+);
+var jsonLimitSmall = express.json({ limit: "64kb" });
+var jsonLimitStandard = express.json({ limit: "256kb" });
+var jsonLimitGenerate = express.json({ limit: "512kb" });
+var jsonLimitVeo = express.json({ limit: "10mb" });
+var jsonLimitProjectMedia = express.json({ limit: "50mb" });
 var ttsCache = /* @__PURE__ */ new Map();
 var imageCache = /* @__PURE__ */ new Map();
 var veoVideoCache = /* @__PURE__ */ new Map();
@@ -238,6 +887,59 @@ function formatApiErrorResponse(error, defaultMessage) {
   };
 }
 var MASCOTE_PROMPT_FIXO = '3D Pixar/Disney animation style, cute 6-year-old boy with voluminous messy dark brown curly hair, big expressive brown eyes, rosy cheeks, wide joyful smile, wearing a bright yellow t-shirt with an orange collar and the colorful 3D text logo "Mundo Encantado" printed on the chest, warm cinematic lighting, vibrant colors, 8k';
+function resolveVisualStyleDirective(rawStyle) {
+  switch (rawStyle) {
+    case "cocomelon_nursery_3d":
+      return {
+        id: "cocomelon_nursery_3d",
+        labelPtbr: "\u{1F349} Estilo Cocomelon / Little Baby Bum (3D Infantil Colorido & Musical)",
+        styleTagEn: "Cocomelon and Little Baby Bum 3D preschool nursery animation style, cute chubby toddler proportions, oversized glossy round eyes, ultra-bright saturated primary colors, soft cheerful nursery lighting",
+        mascotPromptEn: 'Cocomelon 3D preschool nursery animation style, cute chubby 5-year-old boy with big round head, voluminous dark brown curly hair, oversized glossy brown eyes, rosy cheeks, wide cheerful smile, wearing a bright yellow t-shirt with an orange collar and the colorful text logo "Mundo Encantado" on the chest, bright primary colors, 8k',
+        sceneFinishEn: "Pure Cocomelon 3D preschool nursery animation scene frame, ultra-bright cheerful colors, strictly no floating titles in the sky, no speech bubbles, no text or subtitles on screen."
+      };
+    case "bluey_2d_cartoon":
+      return {
+        id: "bluey_2d_cartoon",
+        labelPtbr: "\u{1F3A8} Desenho 2D TV Infantil (Estilo Bluey / Peppa)",
+        styleTagEn: "Modern charming 2D children's TV cartoon illustration style inspired by Bluey, clean friendly vector shapes, soft pastel and warm vibrant colors, expressive 2D character animation",
+        mascotPromptEn: `Modern 2D children's TV cartoon style, cute 6-year-old boy with messy dark brown curly hair, big expressive brown eyes, rosy cheeks, wide joyful smile, wearing a bright yellow t-shirt with an orange collar and the colorful logo "Mundo Encantado" on the chest, clean 2D vector lines, warm pastel and vibrant colors`,
+        sceneFinishEn: "Pure 2D children's TV cartoon illustration scene frame, clean friendly vector art, strictly no floating titles in the sky, no speech bubbles, no text or subtitles on screen."
+      };
+    case "watercolor_storybook":
+      return {
+        id: "watercolor_storybook",
+        labelPtbr: "\u{1F4D6} Livro de Hist\xF3rias Aquarela M\xE1gica (Storybook)",
+        styleTagEn: "Enchanted children's storybook watercolor and gouache illustration style, hand-painted soft brush textures, warm golden fairy-tale glow, gentle expressive characters",
+        mascotPromptEn: `Enchanted children's storybook watercolor and gouache illustration style, cute 6-year-old boy with dark brown curly hair, big expressive brown eyes, rosy cheeks, wearing a bright yellow t-shirt with the colorful logo "Mundo Encantado" on the chest, warm golden fairy-tale glow, hand-painted textures`,
+        sceneFinishEn: "Pure enchanted children's storybook watercolor illustration scene frame, hand-painted textures, strictly no floating titles in the sky, no speech bubbles, no text or subtitles on screen."
+      };
+    case "claymation_stopmotion":
+      return {
+        id: "claymation_stopmotion",
+        labelPtbr: "\u{1F9F6} Massinha 3D / Stop-Motion (Estilo Claymation)",
+        styleTagEn: "Charming Aardman-inspired 3D claymation stop-motion animation style, handcrafted soft plasticine clay and felt textures, miniature diorama set lighting, adorable tactile characters",
+        mascotPromptEn: '3D claymation stop-motion animation style, handcrafted plasticine clay cute 6-year-old boy with sculpted dark brown curly hair, big expressive brown eyes, rosy cheeks, wearing a bright yellow t-shirt with the colorful logo "Mundo Encantado" on the chest, warm miniature studio lighting, 8k',
+        sceneFinishEn: "Pure 3D claymation stop-motion diorama scene frame, handcrafted plasticine and felt textures, strictly no floating titles in the sky, no speech bubbles, no text or subtitles on screen."
+      };
+    case "superbook_anime_2d":
+      return {
+        id: "superbook_anime_2d",
+        labelPtbr: "\u2728 Anime B\xEDblico Infantil (Estilo Superbook 2D)",
+        styleTagEn: "Superbook-inspired vibrant 2D Christian adventure animation style, crisp cel-shaded linework, glowing celestial light effects, expressive heroic children's anime aesthetics",
+        mascotPromptEn: 'Superbook-inspired vibrant 2D adventure animation style, cute 6-year-old boy with voluminous dark brown curly hair, big shining brown eyes, joyful smile, wearing a bright yellow t-shirt with an orange collar and the colorful logo "Mundo Encantado" on the chest, crisp cel-shaded 2D art, glowing rim light',
+        sceneFinishEn: "Pure Superbook-inspired 2D adventure animation scene frame, crisp cel-shaded linework, strictly no floating titles in the sky, no speech bubbles, no text or subtitles on screen."
+      };
+    case "disney_pixar_3d":
+    default:
+      return {
+        id: "disney_pixar_3d",
+        labelPtbr: "\u{1F3AC} Disney / Pixar 3D Cinematogr\xE1fico (Padr\xE3o Oficial)",
+        styleTagEn: "3D Pixar/Disney animation style, warm cinematic lighting, vibrant colors",
+        mascotPromptEn: MASCOTE_PROMPT_FIXO,
+        sceneFinishEn: "Pure 3D Pixar movie scene frame, strictly no floating titles in the sky, no speech bubbles, no text or subtitles on screen."
+      };
+  }
+}
 function deriveImpactCoverTitlePtbr(tema, rawCoverTitle) {
   const cleanRaw = (rawCoverTitle || "").trim();
   if (cleanRaw.length >= 4) {
@@ -249,15 +951,16 @@ function deriveImpactCoverTitlePtbr(tema, rawCoverTitle) {
   const upper = words.toUpperCase();
   return upper.endsWith("!") || upper.endsWith("?") ? upper : `${upper}!`;
 }
-function enforceOfficial3ZonePosterPrompt(rawPromptEn, coverTitlePtbr, aspectRatio) {
+function enforceOfficial3ZonePosterPrompt(rawPromptEn, coverTitlePtbr, aspectRatio, animationStyle) {
   const aspectPrefix = aspectRatio === "9:16" ? "Vertical 9:16 aspect ratio" : "16:9 widescreen aspect ratio";
+  const visualCfg = resolveVisualStyleDirective(animationStyle);
   const safeTitle = coverTitlePtbr.replace(/"/g, "'").trim();
   const cleanScene = (rawPromptEn || "").replace(/^Vertical 9:16 aspect ratio,?\s*/i, "").replace(/^16:9 widescreen aspect ratio,?\s*/i, "").trim();
   const hasWoodenSignTitle = cleanScene.toLowerCase().includes("wooden") && cleanScene.toUpperCase().includes(safeTitle);
   if (hasWoodenSignTitle && cleanScene.includes("MUNDO ENCANTADO")) {
-    return `${aspectPrefix}, ${cleanScene}`;
+    return `${aspectPrefix}, ${visualCfg.styleTagEn}, ${cleanScene}`;
   }
-  return `${aspectPrefix}, 3D Pixar/Disney movie poster masterpiece, vibrant high-CTR composition divided into 3 clear visual zones: (1) TOP ZONE: at the top of the bright sky among fluffy white clouds and glowing 3D golden stars, the giant colorful 3D text logo "MUNDO ENCANTADO" (bold yellow "MUNDO" on top, rainbow multicolor "ENCANTADO" below with strong outline) with a cute 6-year-old boy with voluminous dark brown curly hair and a yellow t-shirt peeking playfully from the top-left cloud giving a cheerful thumbs-up gesture; (2) CENTER ZONE: ${cleanScene}, while in the lower-right foreground the cute curly-haired mascot boy in a bright yellow t-shirt looks up at the main biblical character in wide-eyed amazement with both hands on his cheeks; (3) BOTTOM ZONE: at the bottom foreground, a rustic wooden plank sign board featuring the giant, ultra-legible 3D block title "${safeTitle}" in glossy golden-yellow and white 3D letters with a thick vibrant red 3D outline, warm golden rim lighting, ultra vibrant colors, 8k`;
+  return `${aspectPrefix}, ${visualCfg.styleTagEn}, movie poster masterpiece, vibrant high-CTR composition divided into 3 clear visual zones: (1) TOP ZONE: at the top of the bright sky among fluffy white clouds and glowing golden stars, the giant colorful 3D text logo "MUNDO ENCANTADO" (bold yellow "MUNDO" on top, rainbow multicolor "ENCANTADO" below with strong outline) with a cute 6-year-old boy with voluminous dark brown curly hair and a yellow t-shirt peeking playfully from the top-left cloud giving a cheerful thumbs-up gesture; (2) CENTER ZONE: ${cleanScene}, while in the lower-right foreground the cute curly-haired mascot boy in a bright yellow t-shirt looks up at the main biblical character in wide-eyed amazement with both hands on his cheeks; (3) BOTTOM ZONE: at the bottom foreground, a rustic wooden plank sign board featuring the giant, ultra-legible 3D block title "${safeTitle}" in glossy golden-yellow and white 3D letters with a thick vibrant red 3D outline, warm golden rim lighting, ultra vibrant colors, 8k`;
 }
 var VIRAL_YOUTUBE_ANGLES_POOL = [
   "Animais Incr\xEDveis da B\xEDblia em Miss\xF5es de Deus (ex: a jumentinha que falou, corvos alimentando o profeta, o peixe com a moeda na boca, camelos de Rebeca)",
@@ -270,7 +973,7 @@ var VIRAL_YOUTUBE_ANGLES_POOL = [
   "Par\xE1bolas Visuais de Jesus que as Crian\xE7as Amam (ex: a ovelhinha fujona que o Bom Pastor buscou na chuva, a casa na rocha vs a casa na areia, o tesouro escondido no campo, o Bom Samaritano)",
   "Grandes Viagens, Tempestades e Aventuras B\xEDblicas (ex: o man\xE1 docinho que ca\xEDa do c\xE9u como neve no deserto, a \xE1gua saindo da rocha seca no deserto, o naufr\xE1gio de Paulo na ilha de Malta)"
 ];
-app.post("/api/youstory/ideas", async (req, res) => {
+app.post("/api/youstory/ideas", jsonLimitStandard, async (req, res) => {
   try {
     const {
       modelo = 1,
@@ -488,7 +1191,7 @@ function buildSpeechStyleDirective(effectiveStyle, tema, takesCount, totalSecond
     closingPromptRuleText: `"...pointing cheerfully at a glowing 3D animated blue thumbs-up 'LIKE' button and a bright red 'INSCREVER-SE' subscribe button with a golden notification bell floating on screen, while [inserir descri\xE7\xE3o f\xEDsica completa do personagem principal da hist\xF3ria] stands next to him smiling and waving, saying in Brazilian Portuguese (PT-BR): \\"[fala final em PT-BR pedindo para deixar o like e se inscrever no canal]\\""`
   };
 }
-app.post("/api/youstory/analyze-youtube-reference", async (req, res) => {
+app.post("/api/youstory/analyze-youtube-reference", jsonLimitSmall, async (req, res) => {
   try {
     const { youtubeUrl, temaOpcional = "" } = req.body;
     const cleanUrl = String(youtubeUrl || "").trim();
@@ -585,12 +1288,13 @@ Sua tarefa \xE9 fazer uma Engenharia Reversa Criativa (sem pl\xE1gio) para criar
     return res.status(formatted.status).json(formatted.body);
   }
 });
-app.post("/api/youstory/generate", async (req, res) => {
+app.post("/api/youstory/generate", jsonLimitGenerate, async (req, res) => {
   try {
     const {
       tema: rawTema,
       modelo = 5,
       estiloNarracao = "auto_modelo",
+      estiloVisual = "disney_pixar_3d",
       modoVoz = "Modo C (100% Di\xE1logo)",
       opcaoModelo5 = "Op\xE7\xE3o 2 (Em Primeira Pessoa / Lip-Sync)",
       youtubeReferenceUrl = "",
@@ -600,6 +1304,9 @@ app.post("/api/youstory/generate", async (req, res) => {
       youtubeAdaptationNotes = "",
       customModelConfig
     } = req.body;
+    const effectiveVisualStyle = resolveVisualStyleDirective(
+      estiloVisual && estiloVisual !== "auto_modelo" ? estiloVisual : customModelConfig?.estiloVisual || "disney_pixar_3d"
+    );
     let tema = String(rawTema || "").trim();
     const cleanYtUrl = String(youtubeReferenceUrl || "").trim();
     let ytMeta = null;
@@ -695,26 +1402,26 @@ ${youtubeReferenceAnalysis?.formula_viral_resumo ? `- F\xF3rmula Viral Detectada
 ${youtubeAdaptationNotes ? `- Adapta\xE7\xE3o da Hist\xF3ria Solicitada: ${youtubeAdaptationNotes}` : youtubeReferenceAnalysis?.resumo_adaptacao_historia_ptbr ? `- Resumo da Adapta\xE7\xE3o da Hist\xF3ria: ${youtubeReferenceAnalysis.resumo_adaptacao_historia_ptbr}` : ""}
 ${youtubeReferenceAnalysis?.instrucao_clonagem_estilo ? `- Diretriz de Clonagem Criativa: ${youtubeReferenceAnalysis.instrucao_clonagem_estilo}` : "- Analise a estrutura de gancho, ritmo de cortes, estilo de narrativa e gatilhos emocionais deste v\xEDdeo de refer\xEAncia e crie uma hist\xF3ria parecida, 100% original e in\xE9dita para o tema abaixo no universo 3D Pixar do Mundo Encantado."}
 ` : "";
-    const systemInstruction = `Voc\xEA \xE9 o motor central de produ\xE7\xE3o do canal "Mundo Encantado (YouStoryAI)", especializado em criar roteiros, prompts de gera\xE7\xE3o de v\xEDdeo em movimento para Google Veo / Omni Flash em estilo 3D Disney/Pixar, locu\xE7\xF5es e SEO para o p\xFAblico infantil (2 a 8 anos).
+    const systemInstruction = `Voc\xEA \xE9 o motor central de produ\xE7\xE3o do canal "Mundo Encantado (YouStoryAI)", especializado em criar roteiros, prompts de gera\xE7\xE3o de v\xEDdeo em movimento para Google Veo / Omni Flash no estilo visual infantil selecionado (${effectiveVisualStyle.labelPtbr} -> "${effectiveVisualStyle.styleTagEn}"), locu\xE7\xF5es e SEO para o p\xFAblico infantil (2 a 8 anos).
 
 REGRAS DE OURO INEGOCI\xC1VEIS (OBRIGAT\xD3RIO CUMPRIR 100%):
 1. IDIOMA 100% PORTUGU\xCAS DO BRASIL (PT-BR):
    - Todas as falas, narra\xE7\xF5es, t\xEDtulos, descri\xE7\xF5es e tags devem ser estritamente em PT-BR natural e infantil.
    - PROIBIDO usar termos de Portugal (PT-PT) como "apanhei-te", "est\xE1s a orar", "inscrevam-se", "gosto", "ecr\xE3".
    - USE SEMPRE: "Te peguei", "voc\xEA est\xE1 orando", "deixa o seu like e se inscreve no canal".
-   - ${speechDirective.isPureNarration ? "MODO 100% APENAS NARRA\xC7\xC3O ATIVO: Todos os takes devem ter tipo_audio = 'voice_over' e personagem_voz = 'Narrador Contador de Hist\xF3rias'. NUNCA coloque 'saying in Brazilian Portuguese' dentro do prompt_veo_en; coloque sempre 'no speaking, expressive facial reactions and cinematic 3D action'." : 'Nos prompts visuais em ingl\xEAs que possuam fala direta do personagem (tipo_audio = "lip_sync"), inclua obrigatoriamente no final da a\xE7\xE3o: saying in Brazilian Portuguese (PT-BR): "[fala exata em PT-BR]". J\xE1 nos takes narrados em off (tipo_audio = "voice_over"), coloque "no speaking, expressive facial reactions".'}
+   - ${speechDirective.isPureNarration ? "MODO 100% APENAS NARRA\xC7\xC3O ATIVO: Todos os takes devem ter tipo_audio = 'voice_over' e personagem_voz = 'Narrador Contador de Hist\xF3rias'. NUNCA coloque 'saying in Brazilian Portuguese' dentro do prompt_veo_en; coloque sempre 'no speaking, expressive facial reactions and cinematic action'." : 'Nos prompts visuais em ingl\xEAs que possuam fala direta do personagem (tipo_audio = "lip_sync"), inclua obrigatoriamente no final da a\xE7\xE3o: saying in Brazilian Portuguese (PT-BR): "[fala exata em PT-BR]". J\xE1 nos takes narrados em off (tipo_audio = "voice_over"), coloque "no speaking, expressive facial reactions".'}
 
-2. ESTRUTURA DE PROMPTS (VISUAL EM EN COM MOVIMENTO + FALA/NARRA\xC7\xC3O EM PT-BR):
-   - Todo o cen\xE1rio, ilumina\xE7\xE3o, c\xE2mera, movimento f\xEDsico dos personagens (walking, waving, smiling, pointing, expressive hand gestures, dynamic 3D animation) e roupas devem ser descritos em Ingl\xEAs (EN) detalhado come\xE7ando com "${aspectPrefix}, ".
+2. ESTRUTURA DE PROMPTS (VISUAL EM EN COM MOVIMENTO NO ESTILO "${effectiveVisualStyle.labelPtbr}" + FALA/NARRA\xC7\xC3O EM PT-BR):
+   - Todo o cen\xE1rio, ilumina\xE7\xE3o, c\xE2mera, movimento f\xEDsico dos personagens (walking, waving, smiling, pointing, expressive hand gestures, dynamic animation) e roupas devem ser descritos em Ingl\xEAs (EN) detalhado come\xE7ando obrigatoriamente com "${aspectPrefix}, ${effectiveVisualStyle.styleTagEn}, ".
    - O texto falado ou narrado em Portugu\xEAs do Brasil (PT-BR) vai em "fala_ptbr".
 
 3. DURA\xC7\xC3O EXATA DE 8 SEGUNDOS POR TAKE:
    - Cada take equivale a uma gera\xE7\xE3o de v\xEDdeo de 8 segundos (duracao_segundos = 8).
    - As falas ou narra\xE7\xF5es de cada take devem ser curtas (1 a 2 frases r\xE1pidas, m\xE1ximo 18 a 22 palavras) para caberem perfeitamente dentro dos 8 segundos sem cortar.
 
-4. MASCOTE OFICIAL DO CANAL (DESCRI\xC7\xC3O FIXA OBRIGAT\xD3RIA):
+4. MASCOTE OFICIAL DO CANAL (DESCRI\xC7\xC3O FIXA OBRIGAT\xD3RIA ADAPTADA AO ESTILO VISUAL):
    - Sempre que o Mascote aparecer (Obrigat\xF3rio no Take 01 e no \xDAltimo Take de todos os v\xEDdeos), use EXATAMENTE este prompt base:
-     ${MASCOTE_PROMPT_FIXO}
+     ${effectiveVisualStyle.mascotPromptEn}
 
 5. REGRA DE ABERTURA E FECHAMENTO (CTA FINAL):
    - TAKE 01 (Abertura): O Mascote Oficial abre sempre o v\xEDdeo dando boas-vindas ou aparecendo no gancho inicial sobre o tema.
@@ -937,7 +1644,8 @@ Entregue o JSON rigorosamente estruturado contendo:
       parsed.thumbnail.prompt_en = enforceOfficial3ZonePosterPrompt(
         parsed.thumbnail.prompt_en || "",
         coverTitle,
-        proporcao
+        proporcao,
+        effectiveVisualStyle.id
       );
     }
     return res.json({
@@ -945,6 +1653,7 @@ Entregue o JSON rigorosamente estruturado contendo:
       generatedAt: (/* @__PURE__ */ new Date()).toISOString(),
       resolvedTema: tema,
       effectiveSpeechStyle,
+      effectiveVisualStyle: effectiveVisualStyle.id,
       data: parsed
     });
   } catch (error) {
@@ -956,7 +1665,7 @@ Entregue o JSON rigorosamente estruturado contendo:
     return res.status(formatted.status).json(formatted.body);
   }
 });
-app.post("/api/youstory/tts", async (req, res) => {
+app.post("/api/youstory/tts", jsonLimitStandard, async (req, res) => {
   try {
     const {
       text,
@@ -1055,25 +1764,33 @@ app.post("/api/youstory/tts", async (req, res) => {
     return res.status(formatted.status).json(formatted.body);
   }
 });
-app.post("/api/youstory/render-image", async (req, res) => {
+app.post("/api/youstory/render-image", jsonLimitStandard, async (req, res) => {
   try {
     const {
       promptEn,
       aspectRatio = "16:9",
       isThumbnail = false,
       coverTitlePtbr,
-      tema
+      tema,
+      animationStyle = "disney_pixar_3d"
     } = req.body;
     if (!promptEn || typeof promptEn !== "string") {
       return res.status(400).json({ error: "O prompt visual em ingl\xEAs \xE9 obrigat\xF3rio." });
     }
     const validAspect = aspectRatio === "9:16" ? "9:16" : "16:9";
+    const visualCfg = resolveVisualStyleDirective(animationStyle);
     const effectiveThumbTitle = isThumbnail ? deriveImpactCoverTitlePtbr(tema || "", coverTitlePtbr) : "";
+    const cleanedBasePrompt = promptEn.replace(
+      /,?\s*saying in Brazilian Portuguese \(PT-BR\):\s*["“].*?["”]$/i,
+      ""
+    );
+    const styledScenePrompt = visualCfg.id !== "disney_pixar_3d" ? `${visualCfg.styleTagEn}, ${cleanedBasePrompt.replace(/3D Pixar\/Disney( animation)? style,?\s*/gi, "")}. ${visualCfg.sceneFinishEn}` : `${cleanedBasePrompt}. ${visualCfg.sceneFinishEn}`;
     const finalImagePrompt = isThumbnail ? enforceOfficial3ZonePosterPrompt(
       promptEn,
       effectiveThumbTitle,
-      validAspect
-    ) : `${promptEn.replace(/,?\s*saying in Brazilian Portuguese \(PT-BR\):\s*["“].*?["”]$/i, "")}. Pure 3D Pixar movie scene frame, strictly no floating titles in the sky, no speech bubbles, no text or subtitles on screen.`;
+      validAspect,
+      visualCfg.id
+    ) : styledScenePrompt;
     const cacheKey = `${validAspect}::${isThumbnail ? "thumb3z" : "scene"}::${finalImagePrompt.trim()}`;
     if (imageCache.has(cacheKey)) {
       return res.json({
@@ -1122,7 +1839,7 @@ app.post("/api/youstory/render-image", async (req, res) => {
     return res.status(formatted.status).json(formatted.body);
   }
 });
-app.post("/api/youstory/render-veo-take", async (req, res) => {
+app.post("/api/youstory/render-veo-take", rateLimitApiVeo, jsonLimitVeo, async (req, res) => {
   try {
     const {
       promptEn,
@@ -1265,7 +1982,7 @@ app.post("/api/youstory/render-veo-take", async (req, res) => {
     return res.status(formatted.status).json(formatted.body);
   }
 });
-app.post("/api/youstory/ai-edit", async (req, res) => {
+app.post("/api/youstory/ai-edit", jsonLimitProjectMedia, async (req, res) => {
   try {
     const { instruction, currentProject } = req.body;
     if (!instruction || !currentProject) {
@@ -1380,7 +2097,7 @@ ${JSON.stringify(
     return res.status(formatted.status).json(formatted.body);
   }
 });
-app.post("/api/youstory/regenerate-seo", async (req, res) => {
+app.post("/api/youstory/regenerate-seo", jsonLimitProjectMedia, async (req, res) => {
   try {
     const { tema, proporcao = "9:16", takes = [] } = req.body;
     const isVertical = proporcao === "9:16";
@@ -1439,6 +2156,61 @@ Regras obrigat\xF3rias:
     return res.status(formatted.status).json(formatted.body);
   }
 });
+var realMusicBinaryCache = /* @__PURE__ */ new Map();
+var REAL_INSTRUMENTAL_SOURCES = {
+  real_piano_mp3: [
+    "https://upload.wikimedia.org/wikipedia/commons/transcoded/e/eb/Erik_Satie_-_gymnopedies_-_la_1_ere._lent_et_douloureux.ogg/Erik_Satie_-_gymnopedies_-_la_1_ere._lent_et_douloureux.ogg.mp3"
+  ],
+  real_lullaby_mp3: [
+    "https://upload.wikimedia.org/wikipedia/commons/transcoded/6/6f/Brahms-waltz01.ogg/Brahms-waltz01.ogg.mp3"
+  ],
+  real_guitar_mp3: [
+    "https://upload.wikimedia.org/wikipedia/commons/transcoded/d/d4/Johann_Sebastian_Bach_-_Prelude_in_C_major%2C_BWV_846_-_Robert_Schroter.ogg/Johann_Sebastian_Bach_-_Prelude_in_C_major%2C_BWV_846_-_Robert_Schroter.ogg.mp3"
+  ],
+  real_orchestra_mp3: [
+    "https://upload.wikimedia.org/wikipedia/commons/transcoded/9/9f/Pachelbel%27s_Canon.ogg/Pachelbel%27s_Canon.ogg.mp3"
+  ],
+  real_adventure_mp3: [
+    "https://upload.wikimedia.org/wikipedia/commons/transcoded/3/3c/Edvard_Grieg_-_Peer_Gynt_Suite_No._1_-_I._Morning_Mood.ogg/Edvard_Grieg_-_Peer_Gynt_Suite_No._1_-_I._Morning_Mood.ogg.mp3"
+  ]
+};
+app.get("/api/youstory/real-music/:trackId", async (req, res) => {
+  const trackId = String(req.params.trackId || "").trim();
+  const cached = realMusicBinaryCache.get(trackId);
+  if (cached) {
+    res.setHeader("Content-Type", cached.contentType);
+    res.setHeader("Cache-Control", "private, max-age=3600");
+    return res.send(cached.buffer);
+  }
+  const urls = REAL_INSTRUMENTAL_SOURCES[trackId] || [];
+  for (const url of urls) {
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 5e3);
+      const upstream = await fetch(url, {
+        headers: {
+          "User-Agent": "MundoEncantadoYouStoryStudio/1.0 (https://aistudio.google.com)"
+        },
+        signal: controller.signal
+      });
+      clearTimeout(timeout);
+      if (upstream.ok) {
+        const arr = await upstream.arrayBuffer();
+        if (arr.byteLength > 2048) {
+          const buf = Buffer.from(arr);
+          const contentType = upstream.headers.get("content-type") || "audio/mpeg";
+          realMusicBinaryCache.set(trackId, { buffer: buf, contentType });
+          res.setHeader("Content-Type", contentType);
+          res.setHeader("Cache-Control", "private, max-age=3600");
+          return res.send(buf);
+        }
+      }
+    } catch {
+    }
+  }
+  return res.status(204).end();
+});
+app.use(studioApiErrorHandler);
 async function startServer() {
   if (process.env.NODE_ENV !== "production") {
     const viteModuleId = "vite";

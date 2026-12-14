@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Sparkles,
   Copy,
@@ -32,9 +32,13 @@ import {
 } from "./data/initialProjects";
 import {
   CreditSmartMode,
+  ProductionGuardState,
   VideoPreviewPlayer,
 } from "./components/VideoPreviewPlayer";
-import { StudioLoginScreen } from "./components/StudioLoginScreen";
+import {
+  StudioAuthActionResult,
+  StudioLoginScreen,
+} from "./components/StudioLoginScreen";
 import { StudioSettingsModal } from "./components/StudioSettingsModal";
 import { ModelConfigModal } from "./components/ModelConfigModal";
 import { ApiCreditBalanceBadge } from "./components/ApiCreditBalanceBadge";
@@ -59,14 +63,19 @@ import {
   YouTubeChannelInfo,
 } from "./services/youtubeAuth";
 import {
+  flushScheduledProjectsToDB,
   loadSavedProjectsFromDB,
+  ProjectPersistenceResult,
   scheduleSaveProjectsToDB,
+  STUDIO_STORAGE_ERROR_EVENT,
 } from "./services/projectStorage";
 import {
   isCreditDepletionError,
   isRealRenderedThumbnail,
   parseApiJsonResponse,
   revokeObjectUrlSafe,
+  STUDIO_SESSION_EXPIRED_EVENT,
+  StudioSessionExpiredDetail,
 } from "./services/mediaBlobUtils";
 import {
   loadDiscordWebhookConfig,
@@ -125,13 +134,31 @@ function buildStoryPlaceholderThumbnail(
 }
 
 export default function App() {
-  const [studioUnlocked, setStudioUnlocked] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem("youstory_studio_unlocked") === "true";
-    } catch {
-      return false;
-    }
-  });
+  const [authChecking, setAuthChecking] = useState<boolean>(true);
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
+  const [hasAuthenticatedOnce, setHasAuthenticatedOnce] =
+    useState<boolean>(false);
+  const [sessionExpiredOverlay, setSessionExpiredOverlay] =
+    useState<boolean>(false);
+  const [studioShieldConfigured, setStudioShieldConfigured] =
+    useState<boolean>(true);
+  const [sessionExpiresAt, setSessionExpiresAt] = useState<number | null>(null);
+  const [authErrorMsg, setAuthErrorMsg] = useState<string | null>(null);
+  const [isSubmittingAuth, setIsSubmittingAuth] = useState<boolean>(false);
+  const [isLockingStudio, setIsLockingStudio] = useState<boolean>(false);
+  const [manualLockActive, setManualLockActive] = useState<boolean>(false);
+  const [lockConfirmModalOpen, setLockConfirmModalOpen] =
+    useState<boolean>(false);
+  const [storageWarningMsg, setStorageWarningMsg] = useState<string | null>(
+    null
+  );
+  const [playerGuardState, setPlayerGuardState] =
+    useState<ProductionGuardState>({
+      isBusy: false,
+      busyLabel: null,
+      hasInMemoryCompiledBlob: false,
+    });
+  const lockInFlightRef = useRef<boolean>(false);
 
   const [projects, setProjects] = useState<YouStoryProduction[]>(
     INITIAL_YOUSTORY_PROJECTS
@@ -225,13 +252,6 @@ export default function App() {
   const [seenIdeaThemes, setSeenIdeaThemes] = useState<string[]>([]);
   const [isLoadingIdeas, setIsLoadingIdeas] = useState<boolean>(false);
 
-  const [studioPassword, setStudioPassword] = useState<string>(() => {
-    try {
-      return localStorage.getItem("youstory_studio_password") || "Gabriel2015.";
-    } catch {
-      return "Gabriel2015.";
-    }
-  });
   const [autoGenerateThumbnail, setAutoGenerateThumbnail] = useState<boolean>(
     () => {
       try {
@@ -300,6 +320,152 @@ export default function App() {
     };
   }, []);
 
+  const projectsRef = useRef<YouStoryProduction[]>(projects);
+  const dbLoadedRef = useRef<boolean>(dbLoaded);
+  const hasAuthenticatedOnceRef = useRef<boolean>(hasAuthenticatedOnce);
+
+  useEffect(() => {
+    projectsRef.current = projects;
+  }, [projects]);
+
+  useEffect(() => {
+    dbLoadedRef.current = dbLoaded;
+  }, [dbLoaded]);
+
+  useEffect(() => {
+    hasAuthenticatedOnceRef.current = hasAuthenticatedOnce;
+  }, [hasAuthenticatedOnce]);
+
+  // Listen for background IndexedDB quota/abort failures so they are never silently ignored
+  useEffect(() => {
+    const handleStorageError = (evt: Event) => {
+      const detail = (evt as CustomEvent<ProjectPersistenceResult>).detail;
+      if (!detail || detail.ok) return;
+      setStorageWarningMsg(
+        detail.quotaExceeded
+          ? "⚠️ Limite de armazenamento local (IndexedDB) atingido: os recursos gerados permanecem preservados em memória nesta aba. Exporte o vídeo .WebM ou liberte espaço antes de fechar o navegador."
+          : `⚠️ Falha ao gravar no IndexedDB (${
+              detail.error || "transação interrompida"
+            }). Os seus projetos permanecem preservados em memória nesta aba.`
+      );
+    };
+    window.addEventListener(STUDIO_STORAGE_ERROR_EVENT, handleStorageError);
+    return () => {
+      window.removeEventListener(
+        STUDIO_STORAGE_ERROR_EVENT,
+        handleStorageError
+      );
+    };
+  }, []);
+
+  // Serialized asynchronous IndexedDB flush (verifies tx.oncomplete / tx.onabort / QuotaExceededError)
+  const persistProjectsNow =
+    useCallback(async (): Promise<ProjectPersistenceResult> => {
+      if (!dbLoadedRef.current) {
+        return {
+          ok: false,
+          quotaExceeded: false,
+          aborted: false,
+          transientBlobProjectIds: [],
+          error: "IndexedDB ainda em carregamento inicial.",
+        };
+      }
+      const res = await flushScheduledProjectsToDB(projectsRef.current);
+      if (res.ok) {
+        setStorageWarningMsg(null);
+      }
+      return res;
+    }, []);
+
+  // Remove legacy insecure localStorage keys and verify real server session on startup
+  useEffect(() => {
+    try {
+      localStorage.removeItem("youstory_studio_password");
+      localStorage.removeItem("youstory_studio_unlocked");
+    } catch {}
+
+    let active = true;
+    (async () => {
+      try {
+        const resp = await fetch("/api/auth/session", {
+          method: "GET",
+          credentials: "same-origin",
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!active) return;
+
+        if (resp.status === 503 || data?.configured === false) {
+          setStudioShieldConfigured(false);
+          setIsAuthenticated(false);
+          setAuthErrorMsg(
+            data?.error ||
+              "Studio Shield não configurado no servidor (STUDIO_ADMIN_PASSWORD_HASH / STUDIO_SESSION_SECRET)."
+          );
+          return;
+        }
+
+        setStudioShieldConfigured(true);
+        if (resp.ok && data?.authenticated === true) {
+          setIsAuthenticated(true);
+          setHasAuthenticatedOnce(true);
+          setSessionExpiredOverlay(false);
+          setSessionExpiresAt(
+            typeof data.expiresAt === "number" ? data.expiresAt : null
+          );
+          setAuthErrorMsg(null);
+        } else {
+          setIsAuthenticated(false);
+          setSessionExpiresAt(null);
+        }
+      } catch {
+        if (!active) return;
+        setIsAuthenticated(false);
+        setAuthErrorMsg(
+          "Não foi possível verificar a sessão no servidor. Tente novamente."
+        );
+      } finally {
+        if (active) setAuthChecking(false);
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Listen for 401/503 auth failures from protected /api/youstory/* routes and show non-destructive overlay
+  useEffect(() => {
+    const handleSessionExpiredEvent = (evt: Event) => {
+      const detail = (evt as CustomEvent<StudioSessionExpiredDetail>).detail;
+      void persistProjectsNow();
+
+      if (detail?.code === "STUDIO_SHIELD_MISCONFIGURED") {
+        setStudioShieldConfigured(false);
+      }
+      setIsAuthenticated(false);
+      setSessionExpiresAt(null);
+      setAuthErrorMsg(
+        detail?.message ||
+          "A sua sessão do estúdio expirou. Introduza a senha de administrador para continuar."
+      );
+      if (hasAuthenticatedOnceRef.current) {
+        setManualLockActive(false);
+        setSessionExpiredOverlay(true);
+      }
+    };
+
+    window.addEventListener(
+      STUDIO_SESSION_EXPIRED_EVENT,
+      handleSessionExpiredEvent
+    );
+    return () => {
+      window.removeEventListener(
+        STUDIO_SESSION_EXPIRED_EVENT,
+        handleSessionExpiredEvent
+      );
+    };
+  }, [persistProjectsNow]);
+
   // Automatically persist all projects & media to IndexedDB with 650ms debounce to avoid UI lag while typing
   useEffect(() => {
     if (!dbLoaded) return;
@@ -321,20 +487,132 @@ export default function App() {
     return () => unsubscribe();
   }, []);
 
-  const handleUnlockStudio = () => {
-    setStudioUnlocked(true);
+  const handlePasswordLogin = async (
+    password: string
+  ): Promise<StudioAuthActionResult> => {
+    setIsSubmittingAuth(true);
+    setAuthErrorMsg(null);
     try {
-      localStorage.setItem("youstory_studio_unlocked", "true");
-    } catch {}
+      const resp = await fetch("/api/auth/login", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password }),
+      });
+      const data = await resp.json().catch(() => ({}));
+
+      if (resp.status === 503 || data?.configured === false) {
+        setStudioShieldConfigured(false);
+        const msg =
+          data?.error ||
+          "Studio Shield não configurado no servidor. Defina STUDIO_ADMIN_PASSWORD_HASH e STUDIO_SESSION_SECRET.";
+        setAuthErrorMsg(msg);
+        return { ok: false, error: msg };
+      }
+
+      if (!resp.ok || !data?.authenticated) {
+        const msg =
+          data?.error ||
+          "Senha de acesso incorreta. Verifique e tente novamente.";
+        setAuthErrorMsg(msg);
+        return { ok: false, error: msg };
+      }
+
+      setStudioShieldConfigured(true);
+      setIsAuthenticated(true);
+      setHasAuthenticatedOnce(true);
+      setManualLockActive(false);
+      setSessionExpiredOverlay(false);
+      setSessionExpiresAt(
+        typeof data.expiresAt === "number" ? data.expiresAt : null
+      );
+      setAuthErrorMsg(null);
+      return { ok: true };
+    } catch {
+      const msg = "Falha de comunicação com o servidor ao validar a senha.";
+      setAuthErrorMsg(msg);
+      return { ok: false, error: msg };
+    } finally {
+      setIsSubmittingAuth(false);
+    }
   };
 
-  const handleLockStudio = () => {
-    setStudioUnlocked(false);
+  const activeStudioOperationLabel: string | null =
+    playerGuardState.busyLabel ||
+    (isGenerating
+      ? "Geração completa de roteiro (Agentes 1 a 6) em andamento"
+      : isRenderingThumb
+      ? "Renderização de Thumbnail 3D em andamento"
+      : isBoostingSeo
+      ? "Otimização de Super SEO em andamento"
+      : isUpdatingYoutubeSeo
+      ? "Atualização de SEO no YouTube em andamento"
+      : isUploadingThumbOnly
+      ? "Envio de Thumbnail para o YouTube em andamento"
+      : isAnalyzingYoutubeRef
+      ? "Análise de vídeo de referência do YouTube em andamento"
+      : isLoadingIdeas
+      ? "Pesquisa de ideias virais (Agente 1) em andamento"
+      : null);
+
+  // Executes non-destructive manual lock: flushes IndexedDB, revokes server cookie via POST /api/auth/logout,
+  // and locks UI via opaque inert overlay WITHOUT unmounting VideoPreviewPlayer or losing assembledVideoBlob / blob: URLs.
+  const executeNonDestructiveManualLock = async () => {
+    if (lockInFlightRef.current) return;
+    lockInFlightRef.current = true;
+    setIsLockingStudio(true);
+    setLockConfirmModalOpen(false);
+
+    let logoutFailedMsg: string | null = null;
     try {
-      localStorage.removeItem("youstory_studio_unlocked");
-    } catch {}
+      const persistRes = await persistProjectsNow();
+      if (!persistRes.ok && dbLoadedRef.current) {
+        setStorageWarningMsg(
+          persistRes.quotaExceeded
+            ? "⚠️ Quota do IndexedDB atingida ao bloquear: projetos e vídeo compilado permanecem preservados em memória nesta aba."
+            : `⚠️ Aviso IndexedDB: ${
+                persistRes.error || "gravação não confirmada"
+              }. Recursos preservados em memória nesta aba.`
+        );
+      }
+
+      try {
+        const logoutResp = await fetch("/api/auth/logout", {
+          method: "POST",
+          credentials: "same-origin",
+        });
+        if (!logoutResp.ok) {
+          logoutFailedMsg =
+            "Aviso: o estúdio foi bloqueado localmente, mas o servidor devolveu um erro ao encerrar o cookie de sessão.";
+        }
+      } catch {
+        logoutFailedMsg =
+          "Aviso: estúdio bloqueado localmente, mas não foi possível confirmar o logout no servidor por falha de rede.";
+      }
+    } finally {
+      setIsAuthenticated(false);
+      setSessionExpiresAt(null);
+      setManualLockActive(true);
+      setSessionExpiredOverlay(true);
+      setAuthErrorMsg(logoutFailedMsg);
+      setShowSettingsModal(false);
+      setShowModelConfigModal(false);
+      setIsLockingStudio(false);
+      lockInFlightRef.current = false;
+    }
   };
 
+  const handleLockStudio = async () => {
+    if (lockInFlightRef.current || isLockingStudio) return;
+    if (activeStudioOperationLabel) {
+      setShowSettingsModal(false);
+      setLockConfirmModalOpen(true);
+      return;
+    }
+    await executeNonDestructiveManualLock();
+  };
+
+  // Connects YouTube OAuth ONLY — never bypasses or unlocks Studio Shield server session
   const handleConnectYouTube = async () => {
     setIsConnectingYouTube(true);
     setGenerationError(null);
@@ -342,7 +620,6 @@ export default function App() {
       const res = await googleYouTubeSignIn();
       if (res) {
         setYoutubeToken(res.accessToken);
-        handleUnlockStudio();
         const ch = await fetchConnectedYouTubeChannel(res.accessToken);
         if (ch) setChannelInfo(ch);
       }
@@ -353,6 +630,18 @@ export default function App() {
     } finally {
       setIsConnectingYouTube(false);
     }
+  };
+
+  // Login screen option: validates server password FIRST, then optionally connects YouTube
+  const handleLoginAndConnectYouTube = async (
+    password: string
+  ): Promise<StudioAuthActionResult> => {
+    const loginRes = await handlePasswordLogin(password);
+    if (!loginRes.ok) {
+      return loginRes;
+    }
+    await handleConnectYouTube();
+    return { ok: true };
   };
 
   const handleDisconnectYouTube = async () => {
@@ -601,6 +890,7 @@ export default function App() {
     try {
       const response = await fetch("/api/youstory/render-image", {
         method: "POST",
+        credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           promptEn: projToRender.thumbnail.prompt_en,
@@ -689,6 +979,7 @@ export default function App() {
 
       const response = await fetch("/api/youstory/ideas", {
         method: "POST",
+        credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           modelo: selectedModelo,
@@ -744,6 +1035,7 @@ export default function App() {
     try {
       const response = await fetch("/api/youstory/analyze-youtube-reference", {
         method: "POST",
+        credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           youtubeUrl: cleanUrl,
@@ -821,6 +1113,7 @@ export default function App() {
       const activeCfg = modelsConfig[selectedModelo];
       const response = await fetch("/api/youstory/generate", {
         method: "POST",
+        credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           tema: cleanTema,
@@ -870,6 +1163,7 @@ export default function App() {
           setActiveAgentIndex(6);
           const thumbResp = await fetch("/api/youstory/render-image", {
             method: "POST",
+            credentials: "same-origin",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               promptEn: d.thumbnail.prompt_en,
@@ -947,11 +1241,15 @@ export default function App() {
     try {
       const response = await fetch("/api/youstory/regenerate-seo", {
         method: "POST",
+        credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           tema: currentProject.tema,
           proporcao: currentProject.proporcao,
-          takes: currentProject.takes,
+          takes: currentProject.takes.map((t) => ({
+            numero_take: t.numero_take,
+            fala_ptbr: t.fala_ptbr,
+          })),
         }),
       });
       const result = await parseApiJsonResponse(response);
@@ -1004,6 +1302,7 @@ export default function App() {
       ) {
         const renderResp = await fetch("/api/youstory/render-image", {
           method: "POST",
+          credentials: "same-origin",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             promptEn: currentProject.thumbnail.prompt_en,
@@ -1105,13 +1404,6 @@ export default function App() {
     }
   };
 
-  const handleSaveNewStudioPassword = (newPassword: string) => {
-    setStudioPassword(newPassword);
-    try {
-      localStorage.setItem("youstory_studio_password", newPassword);
-    } catch {}
-  };
-
   const officialJsonPayload = {
     modelo: currentProject.modelo,
     proporcao: currentProject.proporcao,
@@ -1153,21 +1445,40 @@ export default function App() {
     URL.revokeObjectURL(url);
   };
 
-  // Show Dedicated Studio Login Screen if not unlocked yet
-  if (!studioUnlocked) {
+  if (authChecking) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-slate-200 flex items-center justify-center p-6">
+        <div className="flex flex-col items-center gap-3 text-center">
+          <Loader2 className="w-7 h-7 animate-spin text-amber-400" />
+          <p className="text-xs font-mono text-slate-400 uppercase tracking-wider">
+            Verificando sessão segura do Studio Shield...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  // Cold start: never mount Studio workspace before a valid server session is confirmed
+  if (!isAuthenticated && !hasAuthenticatedOnce) {
     return (
       <StudioLoginScreen
-        expectedPassword={studioPassword}
-        onUnlockStudio={handleUnlockStudio}
-        onLoginWithGoogleYouTube={handleConnectYouTube}
+        onLoginWithPassword={handlePasswordLogin}
+        onLoginWithGoogleYouTube={handleLoginAndConnectYouTube}
         isConnectingGoogle={isConnectingYouTube}
-        errorMsg={generationError}
+        isSubmittingAuth={isSubmittingAuth}
+        serverConfigured={studioShieldConfigured}
+        errorMsg={authErrorMsg || generationError}
       />
     );
   }
 
   return (
-    <div className="min-h-screen bg-transparent text-slate-100 flex flex-col selection:bg-amber-400/30 selection:text-amber-200">
+    <>
+    <div
+      inert={sessionExpiredOverlay || undefined}
+      aria-hidden={sessionExpiredOverlay || undefined}
+      className="min-h-screen bg-transparent text-slate-100 flex flex-col selection:bg-amber-400/30 selection:text-amber-200"
+    >
       {/* Top Bar Contract: 3 Zones separated by gap-8 */}
       <header className="flex items-center justify-between gap-8 px-6 py-3.5 border-b border-white/[0.07] bg-slate-950/85 backdrop-blur-xl sticky top-0 z-30 shadow-[0_4px_24px_rgba(0,0,0,0.4)]">
         <a
@@ -1282,14 +1593,38 @@ export default function App() {
           </button>
 
           <button
+            type="button"
+            disabled={isLockingStudio}
             onClick={handleLockStudio}
-            title="Sair / Bloquear Estúdio"
-            className="p-2 text-xs text-slate-400 hover:text-slate-100 bg-slate-900/90 hover:bg-slate-800 border border-white/[0.08] rounded-xl transition-all duration-150 active:scale-[0.98] cursor-pointer"
+            title="Sair / Bloquear Estúdio (Preserva recursos em memória)"
+            className="p-2 text-xs text-slate-400 hover:text-slate-100 bg-slate-900/90 hover:bg-slate-800 border border-white/[0.08] rounded-xl transition-all duration-150 active:scale-[0.98] cursor-pointer disabled:opacity-50"
           >
-            <Lock className="w-4 h-4" />
+            {isLockingStudio ? (
+              <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
+            ) : (
+              <Lock className="w-4 h-4" />
+            )}
           </button>
         </div>
       </header>
+
+      {storageWarningMsg && (
+        <div
+          data-testid="studio-storage-warning-banner"
+          className="bg-amber-950/90 border-b border-amber-500/40 px-6 py-2.5 backdrop-blur-md"
+        >
+          <div className="max-w-[1440px] mx-auto flex flex-wrap items-center justify-between gap-3 text-xs text-amber-100">
+            <span>{storageWarningMsg}</span>
+            <button
+              type="button"
+              onClick={() => setStorageWarningMsg(null)}
+              className="px-2.5 py-1 bg-amber-900/60 hover:bg-amber-800/70 text-amber-200 rounded-lg cursor-pointer"
+            >
+              Ocultar
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Top Credit Depletion Alert Banner */}
       {creditAlertMsg && showCreditAlertBanner && (
@@ -2172,6 +2507,7 @@ export default function App() {
                       setCreditAlertMsg(msg);
                       if (msg) setShowCreditAlertBanner(true);
                     }}
+                    onProductionGuardStateChange={setPlayerGuardState}
                     animationStyle={estiloVisual}
                   />
 
@@ -2871,8 +3207,8 @@ export default function App() {
       <StudioSettingsModal
         isOpen={showSettingsModal}
         onClose={() => setShowSettingsModal(false)}
-        studioPassword={studioPassword}
-        onUpdateStudioPassword={handleSaveNewStudioPassword}
+        sessionExpiresAt={sessionExpiresAt}
+        isLockingStudio={isLockingStudio}
         autoGenerateThumbnail={autoGenerateThumbnail}
         onChangeAutoGenerateThumbnail={(val: boolean) => {
           setAutoGenerateThumbnail(val);
@@ -2935,5 +3271,107 @@ export default function App() {
         }}
       />
     </div>
+
+    {lockConfirmModalOpen && !sessionExpiredOverlay && (
+      <div
+        data-testid="studio-lock-confirm-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="studio-lock-confirm-title"
+        className="fixed inset-0 z-[95] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+      >
+        <div className="bg-slate-900 border border-amber-400/40 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-[0_24px_60px_rgba(0,0,0,0.75)]">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <h3
+                id="studio-lock-confirm-title"
+                className="text-sm font-bold text-white font-display"
+              >
+                Operação Ativa em Andamento — Confirmar Bloqueio?
+              </h3>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                Está em curso:{" "}
+                <strong className="text-amber-300">
+                  {activeStudioOperationLabel || "Operação de produção"}
+                </strong>
+                .
+              </p>
+              <p className="text-xs text-slate-400 leading-relaxed">
+                Se bloquear agora, a sessão será encerrada imediatamente no servidor (novas chamadas à API serão recusadas), mas o player e os recursos já gerados em memória permanecerão preservados sob a tela de bloqueio.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-end gap-2.5 pt-2">
+            <button
+              type="button"
+              data-testid="cancel-manual-lock-btn"
+              autoFocus
+              onClick={() => setLockConfirmModalOpen(false)}
+              className="px-3.5 py-2 text-xs font-semibold text-slate-100 bg-slate-800 hover:bg-slate-700 border border-white/[0.1] rounded-xl cursor-pointer"
+            >
+              Aguardar Operação (Cancelar)
+            </button>
+            <button
+              type="button"
+              data-testid="confirm-manual-lock-btn"
+              disabled={isLockingStudio}
+              onClick={executeNonDestructiveManualLock}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-rose-100 bg-rose-700/80 hover:bg-rose-600 border border-rose-400/40 rounded-xl cursor-pointer disabled:opacity-50"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>Bloquear Sessão Mesmo Assim</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    )}
+
+    {sessionExpiredOverlay && (
+      <div
+        data-testid="studio-reauth-overlay"
+        data-lock-reason={manualLockActive ? "manual" : "expired"}
+        className={`fixed inset-0 z-[100] overflow-y-auto ${
+          manualLockActive
+            ? "bg-slate-950"
+            : "bg-slate-950/92 backdrop-blur-md"
+        }`}
+      >
+        {(manualLockActive || storageWarningMsg) && (
+          <div className="max-w-5xl mx-auto px-6 pt-5 space-y-2">
+            {manualLockActive && (
+              <div
+                data-testid="manual-lock-status-banner"
+                className="p-3 bg-slate-900 border border-emerald-500/40 rounded-xl text-xs text-emerald-200 flex items-center gap-2.5"
+              >
+                <Lock className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span>
+                  <strong>Estúdio Bloqueado Manualmente:</strong> sessão encerrada no servidor (APIs protegidas). O player, os projetos e qualquer vídeo montado em memória permanecem preservados nesta aba para retomar após login.
+                </span>
+              </div>
+            )}
+            {storageWarningMsg && (
+              <div
+                data-testid="overlay-storage-warning"
+                className="p-3 bg-amber-950/80 border border-amber-500/50 rounded-xl text-xs text-amber-200"
+              >
+                {storageWarningMsg}
+              </div>
+            )}
+          </div>
+        )}
+        <StudioLoginScreen
+          onLoginWithPassword={handlePasswordLogin}
+          onLoginWithGoogleYouTube={handleLoginAndConnectYouTube}
+          isConnectingGoogle={isConnectingYouTube}
+          isSubmittingAuth={isSubmittingAuth}
+          isReauthOverlay
+          serverConfigured={studioShieldConfigured}
+          errorMsg={authErrorMsg}
+        />
+      </div>
+    )}
+    </>
   );
 }

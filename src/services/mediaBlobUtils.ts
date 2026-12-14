@@ -1,6 +1,15 @@
 import { FlowTake } from "../data/initialProjects";
 import { trackApiResponseCost } from "./creditBalanceTracker";
 
+export const STUDIO_SESSION_EXPIRED_EVENT = "studio-shield:session-expired";
+
+export interface StudioSessionExpiredDetail {
+  status: number;
+  url: string;
+  code?: string;
+  message?: string;
+}
+
 // Converts a recorded WebM Blob into a persistent data:video/webm;base64,... URL so IndexedDB keeps the final compiled movie across page reloads
 export function blobToDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -79,11 +88,24 @@ export function isRealRenderedThumbnail(url?: string | null): boolean {
   return url.startsWith("data:image/");
 }
 
-// Unified helper to detect true 402 Gemini API prepayment credit depletion (never confuse transient 429 RPM rate-limits with zero balance)
+// Unified helper to detect true 402 Gemini API prepayment credit depletion (never confuse 401/403/503 auth or transient 429 RPM rate-limits with zero balance)
 export function isCreditDepletionError(
   status: number,
   resultOrError: any
 ): boolean {
+  if (status === 401 || status === 403 || status === 503) {
+    return false;
+  }
+  const code = String(resultOrError?.code || "");
+  if (
+    code === "STUDIO_AUTH_REQUIRED" ||
+    code === "STUDIO_SHIELD_MISCONFIGURED" ||
+    code === "STUDIO_ORIGIN_FORBIDDEN" ||
+    code === "STUDIO_ORIGIN_REQUIRED" ||
+    code === "STUDIO_RATE_LIMITED"
+  ) {
+    return false;
+  }
   const errText = String(
     resultOrError?.error || resultOrError?.message || ""
   ).trim();
@@ -97,6 +119,40 @@ export function isCreditDepletionError(
   );
 }
 
+function notifyStudioSessionExpiredIfNeeded(
+  response: Response,
+  parsed: any
+): void {
+  if (typeof window === "undefined") return;
+  const url = String(response.url || "");
+  const isProtectedStudioApi = url.includes("/api/youstory/");
+  if (!isProtectedStudioApi) return;
+
+  const isAuthExpired =
+    response.status === 401 ||
+    (response.status === 503 &&
+      parsed?.code === "STUDIO_SHIELD_MISCONFIGURED");
+
+  if (!isAuthExpired) return;
+
+  const detail: StudioSessionExpiredDetail = {
+    status: response.status,
+    url,
+    code: parsed?.code,
+    message:
+      parsed?.error ||
+      "A sessão do estúdio expirou. Reautentique-se para continuar.",
+  };
+
+  try {
+    window.dispatchEvent(
+      new CustomEvent<StudioSessionExpiredDetail>(STUDIO_SESSION_EXPIRED_EVENT, {
+        detail,
+      })
+    );
+  } catch {}
+}
+
 // Safely parses JSON from API responses so HTML/plain-text server errors never crash with "Unexpected token 'A'"
 export async function parseApiJsonResponse<T = any>(
   response: Response
@@ -104,16 +160,24 @@ export async function parseApiJsonResponse<T = any>(
   const rawText = await response.text();
   try {
     const parsed = JSON.parse(rawText) as T;
+    notifyStudioSessionExpiredIfNeeded(response, parsed);
     trackApiResponseCost(response.url, response.ok, parsed);
     return parsed;
   } catch {
     const snippet = rawText.replace(/<[^>]*>/g, " ").trim().slice(0, 140);
-    return {
+    const fallback = {
       success: false,
-      error: `Erro no servidor da API (HTTP ${response.status}): ${
-        snippet || "Resposta inválida do servidor."
-      }`,
-    } as unknown as T;
+      code:
+        response.status === 401 ? "STUDIO_AUTH_REQUIRED" : undefined,
+      error:
+        response.status === 401
+          ? "Sessão do estúdio expirada. Introduza a senha de administrador para continuar."
+          : `Erro no servidor da API (HTTP ${response.status}): ${
+              snippet || "Resposta inválida do servidor."
+            }`,
+    };
+    notifyStudioSessionExpiredIfNeeded(response, fallback);
+    return fallback as unknown as T;
   }
 }
 

@@ -8,13 +8,54 @@ import {
   scheduleSavePersistentMediaCache,
   scheduleSavePersistentVeoCache,
 } from "./src/services/serverDiskCache";
+import {
+  configureTrustProxy,
+  handleAuthLoginPost,
+  handleAuthLogoutPost,
+  handleAuthSessionGet,
+  rateLimitApiGeneral,
+  rateLimitApiVeo,
+  rateLimitLoginMiddleware,
+  requireStudioAuth,
+  requireTrustedOrigin,
+  studioApiErrorHandler,
+  studioSecurityHeaders,
+} from "./server/studioShield";
 
 dotenv.config();
 
 const app = express();
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 
-app.use(express.json({ limit: "50mb" }));
+app.disable("x-powered-by");
+configureTrustProxy(app);
+app.use(studioSecurityHeaders);
+
+// Studio Shield Authentication Endpoints (fail-closed, scrypt async, HttpOnly signed cookie)
+app.get("/api/auth/session", handleAuthSessionGet);
+app.post(
+  "/api/auth/login",
+  requireTrustedOrigin,
+  rateLimitLoginMiddleware,
+  express.json({ limit: "4kb" }),
+  handleAuthLoginPost
+);
+app.post("/api/auth/logout", requireTrustedOrigin, handleAuthLogoutPost);
+
+// Protect ALL /api/youstory/* routes BEFORE JSON body parsing and BEFORE any paid API call
+app.use(
+  "/api/youstory",
+  requireTrustedOrigin,
+  requireStudioAuth,
+  rateLimitApiGeneral
+);
+
+// Per-route JSON parsers (applied strictly AFTER authentication & rate-limiting)
+const jsonLimitSmall = express.json({ limit: "64kb" });
+const jsonLimitStandard = express.json({ limit: "256kb" });
+const jsonLimitGenerate = express.json({ limit: "512kb" });
+const jsonLimitVeo = express.json({ limit: "10mb" });
+const jsonLimitProjectMedia = express.json({ limit: "50mb" });
 
 // Smart Persistent + In-Memory Asset Cache (Zero duplicate credit consumption for identical prompts/speeches)
 const ttsCache = new Map<string, string>();
@@ -402,7 +443,7 @@ const VIRAL_YOUTUBE_ANGLES_POOL = [
 ];
 
 // Endpoint 1: Agente 1 — Caçador de 6 Histórias Virais em Alta no YouTube Brasil (Gemini Flash + Anti-Repetição)
-app.post("/api/youstory/ideas", async (req, res) => {
+app.post("/api/youstory/ideas", jsonLimitStandard, async (req, res) => {
   try {
     const {
       modelo = 1,
@@ -716,7 +757,7 @@ function buildSpeechStyleDirective(
 }
 
 // Endpoint 1.5: Analisador de Vídeo de Referência do YouTube (Engenharia Reversa Criativa)
-app.post("/api/youstory/analyze-youtube-reference", async (req, res) => {
+app.post("/api/youstory/analyze-youtube-reference", jsonLimitSmall, async (req, res) => {
   try {
     const { youtubeUrl, temaOpcional = "" } = req.body;
     const cleanUrl = String(youtubeUrl || "").trim();
@@ -844,7 +885,7 @@ Sua tarefa é fazer uma Engenharia Reversa Criativa (sem plágio) para criarmos 
 });
 
 // Endpoint 2: Motor Central de Produção (Agentes 1 a 6) -> Entrega os 5 Blocos + JSON Oficial
-app.post("/api/youstory/generate", async (req, res) => {
+app.post("/api/youstory/generate", jsonLimitGenerate, async (req, res) => {
   try {
     const {
       tema: rawTema,
@@ -1344,7 +1385,7 @@ Entregue o JSON rigorosamente estruturado contendo:
 });
 
 // Endpoint 3: Agente 4 — Síntese de Locução PT-BR Infantil (WAV 24kHz) com Cache Inteligente
-app.post("/api/youstory/tts", async (req, res) => {
+app.post("/api/youstory/tts", jsonLimitStandard, async (req, res) => {
   try {
     const {
       text,
@@ -1462,7 +1503,7 @@ app.post("/api/youstory/tts", async (req, res) => {
 });
 
 // Endpoint 4: Agente 5 — Geração Real de Imagem 3D Pixar (Com Cache Inteligente de Economia)
-app.post("/api/youstory/render-image", async (req, res) => {
+app.post("/api/youstory/render-image", jsonLimitStandard, async (req, res) => {
   try {
     const {
       promptEn,
@@ -1560,7 +1601,7 @@ app.post("/api/youstory/render-image", async (req, res) => {
 });
 
 // Endpoint 5: Geração Real de Vídeo em Movimento Veo / Omni Flash (`gemini-omni-1.2-flash`) com Cache de Economia
-app.post("/api/youstory/render-veo-take", async (req, res) => {
+app.post("/api/youstory/render-veo-take", rateLimitApiVeo, jsonLimitVeo, async (req, res) => {
   try {
     const {
       promptEn,
@@ -1732,7 +1773,7 @@ app.post("/api/youstory/render-veo-take", async (req, res) => {
 });
 
 // Endpoint 6: Agente 7 — Editor de Pós-Produção IA (Refina falas, melhora apresentação e aplica direção de edição)
-app.post("/api/youstory/ai-edit", async (req, res) => {
+app.post("/api/youstory/ai-edit", jsonLimitProjectMedia, async (req, res) => {
   try {
     const { instruction, currentProject } = req.body;
     if (!instruction || !currentProject) {
@@ -1853,7 +1894,7 @@ ${JSON.stringify(
 });
 
 // Endpoint 7: Agente 5 Especialista em Super SEO Viral (Regenera/Turbina SEO de qualquer vídeo em 1 clique)
-app.post("/api/youstory/regenerate-seo", async (req, res) => {
+app.post("/api/youstory/regenerate-seo", jsonLimitProjectMedia, async (req, res) => {
   try {
     const { tema, proporcao = "9:16", takes = [] } = req.body;
     const isVertical = proporcao === "9:16";
@@ -1953,7 +1994,7 @@ app.get("/api/youstory/real-music/:trackId", async (req, res) => {
   const cached = realMusicBinaryCache.get(trackId);
   if (cached) {
     res.setHeader("Content-Type", cached.contentType);
-    res.setHeader("Cache-Control", "public, max-age=86400");
+    res.setHeader("Cache-Control", "private, max-age=3600");
     return res.send(cached.buffer);
   }
 
@@ -1978,7 +2019,7 @@ app.get("/api/youstory/real-music/:trackId", async (req, res) => {
             upstream.headers.get("content-type") || "audio/mpeg";
           realMusicBinaryCache.set(trackId, { buffer: buf, contentType });
           res.setHeader("Content-Type", contentType);
-          res.setHeader("Cache-Control", "public, max-age=86400");
+          res.setHeader("Cache-Control", "private, max-age=3600");
           return res.send(buf);
         }
       }
@@ -1989,6 +2030,8 @@ app.get("/api/youstory/real-music/:trackId", async (req, res) => {
 
   return res.status(204).end();
 });
+
+app.use(studioApiErrorHandler);
 
 async function startServer() {
   if (process.env.NODE_ENV !== "production") {
