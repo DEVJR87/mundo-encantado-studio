@@ -701,6 +701,235 @@ function studioApiErrorHandler(err, req, res, next) {
   });
 }
 
+// server/freeCloudGuardian.ts
+var HF_ZERO_GPU_QUOTA_URL = "https://huggingface.co/api/spaces/zero-gpu/quota";
+var HF_QUOTA_TIMEOUT_MS = 8e3;
+var LTX_ECO_ESTIMATED_GPU_SECONDS = 55;
+var QUOTA_SAFETY_MARGIN_SECONDS = 15;
+var PLACEHOLDER_HF_TOKENS = /* @__PURE__ */ new Set([
+  "my_hf_token",
+  "your_hf_token",
+  "your_hf_token_here",
+  "hf_your_token_here",
+  "hf_xxx",
+  "change_me",
+  "replace_me"
+]);
+function readSanitizedHfToken() {
+  const raw = process.env.HF_TOKEN;
+  if (!raw || typeof raw !== "string") return null;
+  const trimmed = raw.trim().replace(/^["']|["']$/g, "");
+  if (!trimmed) return null;
+  if (PLACEHOLDER_HF_TOKENS.has(trimmed.toLowerCase())) return null;
+  return trimmed;
+}
+function parseFiniteNonNegative(value) {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    return null;
+  }
+  return value;
+}
+function parseIsoOrNull(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const ms = Date.parse(trimmed);
+  return Number.isFinite(ms) ? trimmed : null;
+}
+function parseRunsWindow(rawRuns) {
+  if (!rawRuns || typeof rawRuns !== "object") return null;
+  const obj = rawRuns;
+  const used = parseFiniteNonNegative(obj.used);
+  const limit = parseFiniteNonNegative(obj.limit);
+  const remaining = parseFiniteNonNegative(obj.remaining);
+  if (used === null || limit === null || remaining === null) return null;
+  return {
+    used,
+    limit,
+    remaining,
+    resetsAt: parseIsoOrNull(obj.resetsAt)
+  };
+}
+async function fetchHuggingFaceZeroGpuQuota(options = {}) {
+  const checkedAt = (/* @__PURE__ */ new Date()).toISOString();
+  const baseMeta = {
+    providerId: "huggingface_zerogpu",
+    providerName: "Hugging Face ZeroGPU",
+    checkedAt
+  };
+  const token = readSanitizedHfToken();
+  if (!token) {
+    return {
+      ...baseMeta,
+      configured: false,
+      status: "unconfigured",
+      code: "HF_TOKEN_MISSING",
+      canGenerateFree: false,
+      message: "Vari\xE1vel secreta HF_TOKEN n\xE3o configurada no servidor. Configure um token Fine-grained com permiss\xE3o de leitura de fatura\xE7\xE3o.",
+      quota: null
+    };
+  }
+  const fetchFn = options.fetchImpl || globalThis.fetch;
+  const endpointUrl = options.endpointUrl || HF_ZERO_GPU_QUOTA_URL;
+  const timeoutMs = options.timeoutMs ?? HF_QUOTA_TIMEOUT_MS;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let response;
+  try {
+    response = await fetchFn(endpointUrl, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: "application/json",
+        "User-Agent": "MundoEncantadoStudio/1.0 (FreeCloudGuardian)"
+      },
+      signal: controller.signal
+    });
+  } catch (err) {
+    const isAbort = err instanceof Error && (err.name === "AbortError" || err.message.toLowerCase().includes("abort"));
+    return {
+      ...baseMeta,
+      configured: true,
+      status: "unavailable",
+      code: isAbort ? "HF_QUOTA_TIMEOUT" : "HF_QUOTA_NETWORK_ERROR",
+      canGenerateFree: false,
+      message: isAbort ? "Tempo limite excedido ao consultar a quota ZeroGPU na Hugging Face." : "Falha de comunica\xE7\xE3o ao consultar a quota ZeroGPU na Hugging Face.",
+      quota: null
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+  if (response.status === 401 || response.status === 403) {
+    return {
+      ...baseMeta,
+      configured: true,
+      status: "auth_error",
+      code: "HF_AUTH_INVALID",
+      canGenerateFree: false,
+      message: "HF_TOKEN inv\xE1lido, expirado ou sem permiss\xE3o de leitura de fatura\xE7\xE3o (Billing > Read billing usage and payment method status).",
+      quota: null
+    };
+  }
+  if (response.status === 429) {
+    return {
+      ...baseMeta,
+      configured: true,
+      status: "rate_limited",
+      code: "HF_QUOTA_RATE_LIMITED",
+      canGenerateFree: false,
+      message: "Limite tempor\xE1rio de consultas \xE0 API da Hugging Face atingido. Tente novamente em instantes.",
+      quota: null
+    };
+  }
+  if (!response.ok) {
+    return {
+      ...baseMeta,
+      configured: true,
+      status: "unavailable",
+      code: "HF_QUOTA_UPSTREAM_ERROR",
+      canGenerateFree: false,
+      message: `API de quota Hugging Face indispon\xEDvel (HTTP ${response.status}).`,
+      quota: null
+    };
+  }
+  let parsed;
+  try {
+    parsed = await response.json();
+  } catch {
+    return {
+      ...baseMeta,
+      configured: true,
+      status: "unavailable",
+      code: "HF_QUOTA_INVALID_PAYLOAD",
+      canGenerateFree: false,
+      message: "Resposta inesperada (n\xE3o JSON) da API de quota ZeroGPU da Hugging Face.",
+      quota: null
+    };
+  }
+  if (!parsed || typeof parsed !== "object") {
+    return {
+      ...baseMeta,
+      configured: true,
+      status: "unavailable",
+      code: "HF_QUOTA_INVALID_PAYLOAD",
+      canGenerateFree: false,
+      message: "Estrutura de resposta inv\xE1lida devolvida pela API de quota ZeroGPU.",
+      quota: null
+    };
+  }
+  const obj = parsed;
+  const totalSeconds = parseFiniteNonNegative(obj.base);
+  const remainingSeconds = parseFiniteNonNegative(obj.current);
+  if (totalSeconds === null || remainingSeconds === null) {
+    return {
+      ...baseMeta,
+      configured: true,
+      status: "unavailable",
+      code: "HF_QUOTA_INVALID_PAYLOAD",
+      canGenerateFree: false,
+      message: "Campos num\xE9ricos obrigat\xF3rios (base/current) ausentes na resposta de quota ZeroGPU.",
+      quota: null
+    };
+  }
+  const usedSeconds = Math.max(
+    0,
+    Math.round((totalSeconds - remainingSeconds) * 100) / 100
+  );
+  const overquotaUsedSeconds = parseFiniteNonNegative(obj.overquotaUsed) ?? 0;
+  const resetsAt = parseIsoOrNull(obj.resetsAt);
+  const runs = parseRunsWindow(obj.runs);
+  const usableSeconds = Math.max(
+    0,
+    remainingSeconds - QUOTA_SAFETY_MARGIN_SECONDS
+  );
+  const estimatedTakesRemaining = overquotaUsedSeconds > 0 ? 0 : Math.floor(usableSeconds / LTX_ECO_ESTIMATED_GPU_SECONDS);
+  const canGenerateFree = overquotaUsedSeconds === 0 && remainingSeconds >= LTX_ECO_ESTIMATED_GPU_SECONDS + QUOTA_SAFETY_MARGIN_SECONDS;
+  let message = "Quota ZeroGPU consultada em tempo real (modo diagn\xF3stico somente leitura).";
+  if (overquotaUsedSeconds > 0) {
+    message = "Consumo acima da quota gratuita detetado (overquotaUsed > 0). Novas gera\xE7\xF5es gratuitas devem permanecer bloqueadas.";
+  } else if (!canGenerateFree) {
+    message = "Quota gratuita ZeroGPU insuficiente para uma estimativa conservadora de gera\xE7\xE3o LTX.";
+  }
+  return {
+    ...baseMeta,
+    configured: true,
+    status: "ok",
+    code: "OK",
+    canGenerateFree,
+    message,
+    quota: {
+      totalSeconds,
+      usedSeconds,
+      remainingSeconds,
+      overquotaUsedSeconds,
+      resetsAt,
+      runs,
+      conservativeEstimate: {
+        profileLabel: "LTX 13B Econ\xF3mico (448\xD7768 \xB7 8,5s)",
+        estimatedSecondsPerTake: LTX_ECO_ESTIMATED_GPU_SECONDS,
+        safetyMarginSeconds: QUOTA_SAFETY_MARGIN_SECONDS,
+        estimatedTakesRemaining
+      }
+    }
+  };
+}
+async function getFreeCloudQuotaSummary(options = {}) {
+  const hfReport = await fetchHuggingFaceZeroGpuQuota(options);
+  return {
+    success: hfReport.status === "ok",
+    checkedAt: hfReport.checkedAt,
+    readOnlyDiagnostic: true,
+    disclaimer: "A consulta de quota \xE9 informativa e baseada em estimativas conservadoras de consumo GPU. N\xE3o constitui garantia absoluta de aus\xEAncia de custos nem controlo distribu\xEDdo entre m\xFAltiplas inst\xE2ncias.",
+    primaryProvider: "huggingface_zerogpu",
+    providers: [hfReport]
+  };
+}
+async function handleFreeCloudQuotaGet(_req, res) {
+  res.setHeader("Cache-Control", "no-store, private");
+  const summary = await getFreeCloudQuotaSummary();
+  res.status(200).json(summary);
+}
+
 // server.ts
 dotenv.config();
 var app = express();
@@ -723,6 +952,7 @@ app.use(
   requireStudioAuth,
   rateLimitApiGeneral
 );
+app.get("/api/youstory/free-cloud/quota", handleFreeCloudQuotaGet);
 var jsonLimitSmall = express.json({ limit: "64kb" });
 var jsonLimitStandard = express.json({ limit: "256kb" });
 var jsonLimitGenerate = express.json({ limit: "512kb" });

@@ -21,6 +21,7 @@ import {
   studioApiErrorHandler,
   studioSecurityHeaders,
 } from "./server/studioShield";
+import { handleFreeCloudQuotaGet } from "./server/freeCloudGuardian";
 
 dotenv.config();
 
@@ -49,6 +50,9 @@ app.use(
   requireStudioAuth,
   rateLimitApiGeneral
 );
+
+// Free Cloud Guardian — Read-only authenticated ZeroGPU quota diagnostic (ZERO video generations, ZERO paid calls)
+app.get("/api/youstory/free-cloud/quota", handleFreeCloudQuotaGet);
 
 // Per-route JSON parsers (applied strictly AFTER authentication & rate-limiting)
 const jsonLimitSmall = express.json({ limit: "64kb" });

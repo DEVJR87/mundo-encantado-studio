@@ -42,6 +42,7 @@ import {
 import { StudioSettingsModal } from "./components/StudioSettingsModal";
 import { ModelConfigModal } from "./components/ModelConfigModal";
 import { ApiCreditBalanceBadge } from "./components/ApiCreditBalanceBadge";
+import { FreeCloudQuotaBadge } from "./components/FreeCloudQuotaBadge";
 import {
   AnimationVisualStyle,
   CustomModelConfig,
@@ -1579,6 +1580,8 @@ export default function App() {
               {isConnectingYouTube ? "Conectando..." : "Conectar YouTube"}
             </button>
           )}
+
+          <FreeCloudQuotaBadge isAuthenticated={isAuthenticated} />
 
           <ApiCreditBalanceBadge />
 
